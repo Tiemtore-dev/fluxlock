@@ -188,6 +188,7 @@ jobs:
           exit 1
       - name: Verify test APK
         run: |
+          set -x
           apks=(src-tauri/gen/android/app/build/outputs/apk/*/debug/*.apk)
           test "${#apks[@]}" -eq 1
           tools="$ANDROID_HOME/build-tools/36.0.0"

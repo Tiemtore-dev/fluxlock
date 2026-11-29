@@ -59,8 +59,10 @@ def main():
                     capture_output=True, text=True, cwd=base, env=environment, timeout=90)
                 check(password not in process.stdout + process.stderr, 'master absent from CLI output')
                 value = json.loads(process.stdout)
-                check((process.returncode == 0) == success and value['ok'] == success,
-                      'CLI ' + ' '.join(words[:3]) + (' accepted' if success else ' refused'))
+                outcome = (process.returncode == 0) == success and value['ok'] == success
+                # Error text is a fixed backend message; the master is redacted at reporting.
+                check(outcome, 'CLI ' + ' '.join(words[:3]) + (' accepted' if success else ' refused')
+                      + ('' if outcome else ' :: ' + str(value.get('error'))[:300]))
                 return value.get('data') if success else value.get('error')
 
             def tool(words, env, data=None, success=True):
