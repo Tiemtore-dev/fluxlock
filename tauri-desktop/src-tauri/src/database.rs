@@ -381,7 +381,15 @@ impl Database {
             std::fs::create_dir_all(parent).map_err(|e| sqlx::Error::Io(e))?;
         }
 
-        let db_url = format!("sqlite://{}?mode=rwc", db_path.display());
+        let normalized = match db_path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(rest) if !rest.starts_with(r"UNC\") && rest.as_bytes().get(1) == Some(&b':') => {
+                Path::new(rest)
+            }
+            _ => db_path,
+        };
+        let connect_opts = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(normalized)
+            .create_if_missing(true);
 
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -393,7 +401,7 @@ impl Database {
                     Ok(())
                 })
             })
-            .connect(&db_url)
+            .connect_with(connect_opts)
             .await?;
 
         Ok(Self { pool })

@@ -38,6 +38,17 @@ fn redact(value: &mut Value) {
         _ => {}
     }
 }
+pub(crate) fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(s) = path.to_str() {
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            if !rest.starts_with(r"UNC\") && rest.as_bytes().get(1) == Some(&b':') {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path
+}
 pub(super) fn source(path: &str) -> Result<PathBuf, String> {
     let original = Path::new(path);
     let meta = std::fs::symlink_metadata(original).map_err(|_| "Fichier source inaccessible")?;
@@ -46,6 +57,7 @@ pub(super) fn source(path: &str) -> Result<PathBuf, String> {
     }
     original
         .canonicalize()
+        .map(strip_windows_verbatim)
         .map_err(|_| "Chemin source invalide".into())
 }
 pub(super) fn destination(path: &str) -> Result<PathBuf, String> {
@@ -61,6 +73,7 @@ pub(super) fn destination(path: &str) -> Result<PathBuf, String> {
         .unwrap_or(Path::new("."));
     let parent = parent
         .canonicalize()
+        .map(strip_windows_verbatim)
         .map_err(|_| "Dossier de destination inaccessible")?;
     if !parent.is_dir() {
         return Err("Destination invalide".into());
