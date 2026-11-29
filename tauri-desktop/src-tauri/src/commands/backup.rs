@@ -1,28 +1,53 @@
-use crate::AppState;
 use crate::crypto::verify_password;
-use crate::{hidden_storage, backup_manager};
 use crate::database::Database;
+use crate::AppState;
+use crate::{backup_manager, hidden_storage};
 use serde::{Deserialize, Serialize};
 use tauri::State;
+use zeroize::Zeroize;
 
 // ========== COMMANDES BACKUP & RESTORE ==========
 
 /// Resolves the data directory (Android: app_data_dir stored at init; desktop: hidden storage).
 async fn resolve_data_dir(state: &AppState) -> Result<std::path::PathBuf, String> {
-    state.data_dir.lock().await.clone().ok_or_else(|| "Aucun coffre sélectionné".into())
+    state
+        .data_dir
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "Aucun coffre sélectionné".into())
 }
 
 /// Directory where backups are created. On Android this is a private staging area; the
 /// frontend then copies the file to public storage so it survives an uninstall.
 async fn resolve_backup_dir(state: &AppState) -> Result<std::path::PathBuf, String> {
-    if cfg!(target_os = "android") {
+    if cfg!(any(target_os = "android", test)) {
         Ok(resolve_data_dir(state).await?.join("backups"))
     } else {
         hidden_storage::get_default_backup_dir()
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+async fn authorize_backup_source<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    use tauri_plugin_fs::FsExt;
+    let resolved = path.canonicalize().map_err(|_| "Sauvegarde introuvable")?;
+    let internal = resolve_backup_dir(state)
+        .await?
+        .canonicalize()
+        .ok()
+        .is_some_and(|dir| resolved.parent() == Some(dir.as_path()));
+    if !internal && !app.fs_scope().is_allowed(path) {
+        return Err("Sélectionnez cette sauvegarde avec le sélecteur de fichiers".into());
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize, zeroize::Zeroize)]
+#[zeroize(drop)]
 pub struct CreateBackupRequest {
     pub master_password: String,
 }
@@ -40,6 +65,18 @@ pub async fn create_backup(
     state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<CreateBackupResponse, String> {
+    create_backup_service(request, state.inner(), context).await
+}
+
+pub(crate) async fn create_backup_service(
+    request: CreateBackupRequest,
+    state: &crate::AppState,
+    context: crate::vault::VaultContext,
+) -> Result<CreateBackupResponse, String> {
+    create_backup_at(request,state,None,context).await
+}
+
+pub(crate) async fn create_backup_at(mut request:CreateBackupRequest,state:&AppState,directory:Option<std::path::PathBuf>,context:crate::vault::VaultContext)->Result<CreateBackupResponse,String>{
     let _lifecycle = crate::vault::access(&state, &context).await?;
     let user_id = state
         .current_user_id
@@ -51,7 +88,8 @@ pub async fn create_backup(
     let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
 
     // Récupérer le nom d'utilisateur
-    let user = db.get_user_by_id(user_id)
+    let user = db
+        .get_user_by_id(user_id)
         .await
         .map_err(|e| format!("Erreur récupération utilisateur: {}", e))?
         .ok_or("Utilisateur non trouvé")?;
@@ -62,14 +100,19 @@ pub async fn create_backup(
     // Obtenir les chemins
     let data_dir = resolve_data_dir(&state).await?;
     let files_dir = data_dir.join("files");
-    let backup_dir = resolve_backup_dir(&state).await?;
+    let backup_dir=match directory{Some(path)=>path,None=>resolve_backup_dir(state).await?};
 
     // Créer le backup
-    let vault = state.selected_vault.lock().await.as_ref().map(|v| v.descriptor.clone());
+    let vault = state
+        .selected_vault
+        .lock()
+        .await
+        .as_ref()
+        .map(|v| v.descriptor.clone());
     let backup_path = backup_manager::create_backup_for_vault(
         db,
         &files_dir,
-        &request.master_password,
+        std::mem::take(&mut request.master_password),
         &user.username,
         &backup_dir,
         vault.as_ref(),
@@ -89,7 +132,15 @@ pub struct SearchBackupsResponse {
 }
 
 #[tauri::command]
-pub async fn search_backups(state: State<'_, AppState>,
+pub async fn search_backups(
+    state: State<'_, AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<SearchBackupsResponse, String> {
+    search_backups_service(state.inner(), context).await
+}
+
+pub(crate) async fn search_backups_service(
+    state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<SearchBackupsResponse, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -98,22 +149,172 @@ pub async fn search_backups(state: State<'_, AppState>,
     Ok(SearchBackupsResponse { backups })
 }
 
-/// Stores backup content picked by the user (Android file picker) so it can be restored.
+// Only opaque handles, bound to the authenticated vault/session, cross IPC.
+async fn import_dir(
+    state: &AppState,
+    context: &crate::vault::VaultContext,
+) -> Result<std::path::PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    let token = context.token.as_deref().ok_or("Session absente")?;
+    let stamp =
+        Sha256::digest(serde_json::to_vec(&(&context.vault_id, token)).map_err(|e| e.to_string())?);
+    Ok(resolve_data_dir(state)
+        .await?
+        .join("backup-imports")
+        .join(hex::encode(stamp)))
+}
+fn import_path(dir: &std::path::Path, id: &str) -> Result<std::path::PathBuf, String> {
+    let uuid = uuid::Uuid::parse_str(id).map_err(|_| "Import inconnu")?;
+    if uuid.to_string() != id {
+        return Err("Import inconnu".into());
+    }
+    Ok(dir.join(format!("{id}.part")))
+}
 #[tauri::command]
-pub async fn import_backup_content(
-    content: String,
+pub async fn begin_backup_import(
     state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<String, String> {
+    begin_backup_import_service(state.inner(), context).await
+}
+
+pub(crate) async fn begin_backup_import_service(
+    state: &crate::AppState,
+    context: crate::vault::VaultContext,
+) -> Result<String, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
-    let backup_dir = resolve_backup_dir(&state).await?;
-    let path = backup_manager::import_backup_content(&content, &backup_dir)?;
-    Ok(path.to_string_lossy().to_string())
+    let dir = import_dir(&state, &context).await?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(import_path(&dir, &id)?)
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+#[tauri::command]
+pub async fn append_backup_import(
+    import_id: String,
+    offset: u64,
+    data: Vec<u8>,
+    state: State<'_, AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<u64, String> {
+    append_backup_import_service(import_id, offset, data, state.inner(), context).await
+}
+
+pub(crate) async fn append_backup_import_service(
+    import_id: String,
+    offset: u64,
+    data: Vec<u8>,
+    state: &crate::AppState,
+    context: crate::vault::VaultContext,
+) -> Result<u64, String> {
+    use std::io::Write;
+    let _lifecycle = crate::vault::access(&state, &context).await?;
+    if data.is_empty() || data.len() > 65536 {
+        return Err("Bloc d'import invalide".into());
+    }
+    let _serial = state.db.lock().await;
+    let path = import_path(&import_dir(&state, &context).await?, &import_id)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path).map_err(|_| "Import inconnu")?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file()
+        || file.metadata().map_err(|e| e.to_string())?.len() != offset
+    {
+        return Err("Position d'import invalide".into());
+    }
+    let next = offset
+        .checked_add(data.len() as u64)
+        .ok_or("Taille d'import invalide")?;
+    file.write_all(&data).map_err(|e| e.to_string())?;
+    Ok(next)
+}
+#[tauri::command]
+pub async fn finish_backup_import(
+    import_id: String,
+    size: u64,
+    state: State<'_, AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<String, String> {
+    finish_backup_import_service(import_id, size, state.inner(), context).await
+}
+
+pub(crate) async fn finish_backup_import_service(
+    import_id: String,
+    size: u64,
+    state: &crate::AppState,
+    context: crate::vault::VaultContext,
+) -> Result<String, String> {
+    let _lifecycle = crate::vault::access(&state, &context).await?;
+    let _serial = state.db.lock().await;
+    let source = import_path(&import_dir(&state, &context).await?, &import_id)?;
+    let mut input = crate::backup_stream::open_source(&source)?;
+    if input.metadata().map_err(|e| e.to_string())?.len() != size {
+        return Err("Import incomplet".into());
+    }
+    backup_manager::read_backup_metadata(&source)?;
+    let dir = resolve_backup_dir(&state).await?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("FluXlock_import_{}.svbackup", uuid::Uuid::new_v4()));
+    crate::commands::files::publish_new_file(&path, |out| {
+        std::io::copy(&mut input, out).map_err(|e| e.to_string())
+    })?;
+    std::fs::remove_file(source).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+#[tauri::command]
+pub async fn cancel_backup_import(
+    import_id: String,
+    state: State<'_, AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<(), String> {
+    cancel_backup_import_service(import_id, state.inner(), context).await
+}
+
+pub(crate) async fn cancel_backup_import_service(
+    import_id: String,
+    state: &crate::AppState,
+    context: crate::vault::VaultContext,
+) -> Result<(), String> {
+    let _lifecycle = crate::vault::access(&state, &context).await?;
+    let _serial = state.db.lock().await;
+    let path = import_path(&import_dir(&state, &context).await?, &import_id)?;
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+pub(crate) async fn clear_backup_imports(state: &AppState) {
+    if let Some(dir) = state.data_dir.lock().await.as_ref() {
+        let _ = std::fs::remove_dir_all(dir.join("backup-imports"));
+    }
 }
 
 /// Writes exported text (e.g. CSV) to the user's Downloads folder (desktop) and returns the path.
 #[tauri::command]
-pub async fn export_text_to_downloads(filename: String, content: String,
+pub async fn export_text_to_downloads(
+    filename: String,
+    content: String,
     state: tauri::State<'_, crate::AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<String, String> {
@@ -151,7 +352,8 @@ pub async fn export_text_to_downloads(filename: String, content: String,
             .mode(0o600)
             .open(&path)
             .map_err(|e| format!("Erreur écriture fichier: {}", e))?;
-        f.write_all(content.as_bytes()).map_err(|e| format!("Erreur écriture fichier: {}", e))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("Erreur écriture fichier: {}", e))?;
     }
     #[cfg(not(unix))]
     std::fs::write(&path, content).map_err(|e| format!("Erreur écriture fichier: {}", e))?;
@@ -159,7 +361,8 @@ pub async fn export_text_to_downloads(filename: String, content: String,
     Ok(path.to_string_lossy().to_string())
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, zeroize::Zeroize)]
+#[zeroize(drop)]
 pub struct RestoreBackupRequest {
     pub backup_path: String,
     pub master_password: String,
@@ -175,27 +378,51 @@ pub struct RestoreBackupResponse {
 
 #[tauri::command]
 pub async fn restore_backup(
+    app_handle: tauri::AppHandle,
     request: RestoreBackupRequest,
     state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<RestoreBackupResponse, String> {
+    restore_backup_service(request,state.inner(),Some(app_handle),None,context).await
+}
+
+pub(crate) async fn restore_backup_service(mut request:RestoreBackupRequest,state:&AppState,app_handle:Option<tauri::AppHandle>,approved_path:Option<std::path::PathBuf>,context:crate::vault::VaultContext)->Result<RestoreBackupResponse,String>{
     let _lifecycle = state.auth_lifecycle.write().await;
     crate::vault::check_context(&state, &context, true).await?;
     let id = crate::validate_session(&state).await?;
     let mut db_guard = state.db.lock().await;
     let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
-    let owner = db.get_user_by_id(id).await.map_err(|e| e.to_string())?.ok_or("Compte introuvable")?;
+    let owner = db
+        .get_user_by_id(id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("Compte introuvable")?;
     verify_password(&request.current_password, &owner.password_hash)
         .map_err(|_| "Mot de passe actuel incorrect")?;
+    request.current_password.zeroize();
     state.autofill.reset_vault(&context.vault_id).await?;
 
     let path = std::path::Path::new(&request.backup_path);
+    if let Some(app)=app_handle{authorize_backup_source(&app,state,path).await?;}else{
+        let approved=approved_path.ok_or("Autorisation du chemin CLI absente")?;
+        if path.canonicalize().map_err(|_|"Sauvegarde introuvable")?!=approved{return Err("Le chemin de sauvegarde a changé".into());}
+    }
+    if crate::security_monitor::get_security_monitor()
+        .is_readonly()
+        .await
+    {
+        return Err("Restauration refusée : coffre en lecture seule".into());
+    }
+    let old_key=crate::get_or_fetch_vault_key(state,id).await?;
     let data_dir = resolve_data_dir(&state).await?;
     let db_path = data_dir.join("sv.db");
     let files_dir = data_dir.join("files");
     super::session::clear_transfer_state(&state).await;
     db.pool.close().await;
-    let result = backup_manager::restore_backup(path, &request.master_password, &db_path, &files_dir).await;
+    let result =
+        backup_manager::restore_backup_prepared(path, &request.master_password, &db_path, &files_dir,
+            |new_key|crate::transfer::trust_store::TrustStore::prepare_restore(&data_dir,&old_key,new_key)).await;
+    request.master_password.zeroize();
 
     let replacement = match Database::new(&db_path).await {
         Ok(db) => db,
@@ -223,7 +450,10 @@ pub async fn restore_backup(
 
     Ok(RestoreBackupResponse {
         success: true,
-        message: format!("Backup restauré avec succès (créé le {})", metadata.created_at),
+        message: format!(
+            "Backup restauré avec succès (créé le {})",
+            metadata.created_at
+        ),
         metadata: Some(metadata),
     })
 }
@@ -235,12 +465,14 @@ pub struct GetBackupMetadataRequest {
 
 #[tauri::command]
 pub async fn get_backup_metadata(
+    app_handle: tauri::AppHandle,
     request: GetBackupMetadataRequest,
     state: tauri::State<'_, crate::AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<backup_manager::BackupMetadata, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
     let backup_path = std::path::PathBuf::from(&request.backup_path);
+    authorize_backup_source(&app_handle, &state, &backup_path).await?;
     backup_manager::read_backup_metadata(&backup_path)
 }
 
@@ -256,22 +488,23 @@ pub async fn reset_vault_completely(
     let _lifecycle = state.auth_lifecycle.write().await;
     crate::vault::check_context(&state, &context, true).await?;
     debug_log!("⚠️ Réinitialisation complète du coffre-fort demandée");
-    
+
     // CFG-003: Vérifier l'identité avant la destruction
     let user_id = state
         .current_user_id
         .lock()
         .await
         .ok_or("Non authentifié — session requise pour réinitialiser le coffre")?;
-    
+
     {
         let db_guard = state.db.lock().await;
         let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
-        let user = db.get_user_by_id(user_id)
+        let user = db
+            .get_user_by_id(user_id)
             .await
             .map_err(|e| format!("Erreur récupération utilisateur: {}", e))?
             .ok_or("Utilisateur non trouvé")?;
-        
+
         verify_password(&password, &user.password_hash)
             .map_err(|_| "Mot de passe incorrect. Réinitialisation refusée.")?;
     }
@@ -282,29 +515,82 @@ pub async fn reset_vault_completely(
     super::session::lock_session(&state).await;
     *state.transfer_manager.lock().await = None;
     *state.signed_log_manager.lock().await = None;
-    if let Some(db) = state.db.lock().await.take() { db.pool.close().await; }
+    if let Some(db) = state.db.lock().await.take() {
+        db.pool.close().await;
+    }
     reset_storage(&dir)?;
-    let db = Database::new(&dir.join("sv.db")).await.map_err(|e| e.to_string())?;
+    let db = Database::new(&dir.join("sv.db"))
+        .await
+        .map_err(|e| e.to_string())?;
     db.initialize().await.map_err(|e| e.to_string())?;
     *state.db.lock().await = Some(db);
-    let selected = state.selected_vault.lock().await.clone().ok_or("Aucun coffre sélectionné")?;
+    let selected = state
+        .selected_vault
+        .lock()
+        .await
+        .clone()
+        .ok_or("Aucun coffre sélectionné")?;
     crate::vault::mount(&state, selected).await?;
     Ok("Le contenu de ce coffre a été effacé".into())
 }
 
 /// Never delete a vault's parent directory: the legacy vault shares the catalog root.
 pub(crate) fn reset_storage(dir: &std::path::Path) -> Result<(), String> {
-    for name in ["sv.db", "sv.db-wal", "sv.db-shm", "sv.db-journal", "files", "signed_logs", "trust_store.enc", ".biometric_enrollment.json", "threat_blocked.json"] {
+    for name in [
+        "sv.db",
+        "sv.db-wal",
+        "sv.db-shm",
+        "sv.db-journal",
+        "files",
+        "signed_logs",
+        "trust_store.enc",
+        "trust_store.restore.enc",
+        ".biometric_enrollment.json",
+        "threat_blocked.json",
+    ] {
         let path = dir.join(name);
         match std::fs::symlink_metadata(&path) {
             Ok(meta) => {
                 if meta.is_dir() && !meta.file_type().is_symlink() {
                     std::fs::remove_dir_all(&path)
-                } else { std::fs::remove_file(&path) }.map_err(|e| e.to_string())?;
+                } else {
+                    std::fs::remove_file(&path)
+                }
+                .map_err(|e| e.to_string())?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod backup_scope_tests {
+    use super::*;
+    #[tokio::test]
+    async fn backup_paths_require_a_picker_grant_outside_the_backup_directory() {
+        use tauri_plugin_fs::FsExt;
+        let state = crate::vault::tests::state();
+        let dir = tempfile::tempdir().unwrap();
+        *state.data_dir.lock().await = Some(dir.path().into());
+        let selected = dir.path().join("selected.svbackup");
+        let other = dir.path().join("neighbor.svbackup");
+        std::fs::write(&selected, b"fixture").unwrap();
+        std::fs::write(&other, b"fixture").unwrap();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_fs::init())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        assert!(authorize_backup_source(app.handle(), &state, &selected)
+            .await
+            .is_err());
+        app.fs_scope().allow_file(&selected).unwrap();
+        assert!(authorize_backup_source(app.handle(), &state, &selected)
+            .await
+            .is_ok());
+        assert!(authorize_backup_source(app.handle(), &state, &other)
+            .await
+            .is_err());
+    }
 }

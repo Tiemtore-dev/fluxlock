@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { ArrowLeftRight, Archive, ChevronRight, Files, KeyRound, ShieldCheck, Fingerprint, FileText } from 'lucide-react'
+import { ArrowLeftRight, Archive, ChevronRight, Files, KeyRound, ShieldCheck, Fingerprint, FileText, Clock, CreditCard, UserCheck } from 'lucide-react'
 import { passwords, files, keys, security, notes } from '../lib/vault-service'
+import { useAuthStore } from '../stores/authStore'
 import { WorkspacePage } from '../design-system/layouts'
 
 export default function DashboardPage() {
+  const vault = useAuthStore((state) => state.selectedVault)
   const entries = useQuery({ queryKey: ['passwords'], queryFn: passwords.list })
   const documents = useQuery({ queryKey: ['secureFiles'], queryFn: files.list })
   const cryptographicKeys = useQuery({ queryKey: ['secureKeys'], queryFn: keys.list })
@@ -13,7 +15,7 @@ export default function DashboardPage() {
   const alerts = events.data?.filter((event) => event.severity === 'critical' || event.severity === 'warning').length
 
   return (
-    <WorkspacePage title="Votre coffre">
+    <WorkspacePage title="Votre coffre" description={`Retrouvez l’essentiel de ${vault?.name || 'votre coffre'}, en un seul endroit.`}>
       <div className="dashboard-grid">
         <section aria-labelledby="dashboard-content">
           <h2 id="dashboard-content">Contenu du coffre</h2>
@@ -43,7 +45,7 @@ export default function DashboardPage() {
         </section>
 
         <section aria-labelledby="dashboard-actions">
-          <h2 id="dashboard-actions">Actions du coffre</h2>
+          <h2 id="dashboard-actions">Protéger et transmettre</h2>
           <ul className="dashboard-index">
             <li><Link to="/transfer"><ArrowLeftRight size={19} aria-hidden="true" /><span>Transférer des données</span><ChevronRight size={16} aria-hidden="true" /></Link></li>
             <li><Link to="/backup"><Archive size={19} aria-hidden="true" /><span>Sauvegarder ou restaurer</span><ChevronRight size={16} aria-hidden="true" /></Link></li>
@@ -51,6 +53,14 @@ export default function DashboardPage() {
               {alerts ? <small className="dashboard-warning">{alerts} alerte{alerts > 1 ? 's' : ''}</small> : null}
               <ChevronRight size={16} aria-hidden="true" />
             </Link></li>
+          </ul>
+        </section>
+        <section className="dashboard-secondary" aria-labelledby="dashboard-accounts">
+          <h2 id="dashboard-accounts">Pour vos comptes et vos démarches</h2>
+          <ul className="dashboard-index">
+            <li><Link to="/totp"><Clock size={18} aria-hidden="true" /><span>Codes de vérification</span><ChevronRight size={16} aria-hidden="true" /></Link></li>
+            <li><Link to="/cards"><CreditCard size={18} aria-hidden="true" /><span>Cartes bancaires</span><ChevronRight size={16} aria-hidden="true" /></Link></li>
+            <li><Link to="/identities"><UserCheck size={18} aria-hidden="true" /><span>Documents d’identité</span><ChevronRight size={16} aria-hidden="true" /></Link></li>
           </ul>
         </section>
       </div>

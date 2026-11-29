@@ -474,8 +474,9 @@ fn test_trust_store_persistence_across_unlock_cycles() {
             err_msg.contains("corrompu ou clé changée"),
             "Error message should mention corruption or key change: {}", err_msg
         );
-        // L'ancien fichier est sauvegardé en .bak
-        assert!(tmp.path().join("trust_store.enc.bak").exists());
+        // A failed unlock preserves the original for a safe retry.
+        assert!(tmp.path().join("trust_store.enc").exists());
+        assert!(!tmp.path().join("trust_store.enc.bak").exists());
     }
 }
 

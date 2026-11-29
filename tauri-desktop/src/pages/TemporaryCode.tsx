@@ -17,7 +17,7 @@ export function TemporaryCode({ code }: { code: string }) {
 
   return (
     <div className="temporary-code">
-      <code>{code}</code>
+      <code aria-label="Code temporaire">{code}</code>
       <Button variant="secondary" icon={copyState === 'copied' ? Check : Copy} onClick={copy}>
         {copyState === 'copied' ? 'Code copié' : 'Copier le code'}
       </Button>

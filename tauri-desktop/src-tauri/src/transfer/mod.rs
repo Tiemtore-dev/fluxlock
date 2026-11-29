@@ -22,7 +22,7 @@ pub mod trust_store;
 pub mod reencrypt;
 pub mod commands;
 pub mod vault_sync;
-mod registry_sync;
+pub(crate) mod registry_sync;
 
 use serde::{Serialize, Deserialize};
 
@@ -73,3 +73,5 @@ pub struct TransferInfo {
 
 /// Durée de validité du code wormhole (5 minutes)
 pub const WORMHOLE_TTL_SECS: u64 = 300;
+
+pub(crate) mod content_sync;

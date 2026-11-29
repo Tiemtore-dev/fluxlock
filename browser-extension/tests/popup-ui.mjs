@@ -10,8 +10,8 @@ const { chromium } = require(process.env.FLUXLOCK_PLAYWRIGHT || 'playwright')
 const root = fileURLToPath(new URL('../dist/', import.meta.url))
 const output = process.env.FLUXLOCK_UI_OUTPUT || '/private/tmp/fluxlock-extension-redesign'
 await mkdir(output, { recursive: true })
-const browser = await chromium.launch({ headless: true })
-const states = ['idle', 'connecting', 'pairing', 'paired', 'auth_required', 'ready', 'filled', 'empty', 'expired', 'error']
+const browser = await chromium.launch({ headless: true, executablePath: process.env.FLUXLOCK_BROWSER_EXECUTABLE })
+const states = ['idle', 'connecting', 'pairing', 'paired', 'auth_required', 'ready', 'save_review', 'card_copy', 'filled', 'saved', 'generated', 'consuming', 'passkey_armed', 'passkey_created', 'passkey_authenticated', 'totp_filled', 'totp_copied', 'empty', 'expired', 'error']
 const errors = [], contrastResults = [], dimensions = []
 try {
   const context = await browser.newContext({ reducedMotion: 'reduce' })
@@ -29,6 +29,9 @@ try {
     const all = Array.from({ length: 23 }, (_, i) => ({ handle: (i + 1).toString(16).padStart(64, '0'), username: i === 0 ? 'alice@example.test' : i === 1 ? (preview ? 'equipe@example.test' : '<img src=x onerror="window.INJECTED=1">@example.test') : i === 2 ? (preview ? 'personnel@example.test' : `${'identifiant-long-'.repeat(12)}@example.test`) : `compte.${i + 1}@example.test` }))
     window.calls = []
     window.view = { ok: state !== 'error', state, origin: 'https://xn--bcher-kva.example.test', entries: state === 'ready' ? all.slice(0, 10) : [], total: state === 'ready' ? 23 : 0,
+      inExtensionSave: state === 'save_review',
+      saveReview: state === 'save_review' ? { username: 'alice@example.test', candidates: [{ handle: '9'.repeat(64), title: 'Compte existant', hint: 'alice@example.test · mis à jour' }] } : undefined,
+      cardCopy: state === 'card_copy' ? { label: 'Visa •••• 1111', hasCvv: true, remainingSeconds: 42 } : undefined,
       fingerprint: 'A19E2D4F-809B164C-3A7DE20F-91B5C604-A19E2D4F-809B164C-3A7DE20F-91B5C604', error: state === 'error' ? 'Le relais local est introuvable. Vérifiez son installation pour ce navigateur.' : undefined }
     window.chrome = { runtime: { connect: () => ({ onDisconnect: { addListener() {} } }), sendMessage: async (message) => {
       window.calls.push(structuredClone(message))
@@ -68,7 +71,7 @@ try {
         }
       }
     }
-    for (const state of ['idle', 'ready', 'pairing', 'error']) {
+    for (const state of states) {
       await load(state, 520, scheme, true)
       await page.locator('body').screenshot({ path: path.join(output, `${state}-${scheme}.png`) })
       // Check actual computed foreground/background pairs, including inherited
@@ -97,6 +100,36 @@ try {
       }
     }
   }
+  for (const scheme of ['light', 'dark']) {
+    for (const [name, view] of [
+      ['biometric-prompt', { state: 'auth_required', biometricRequest: true }],
+      ['pending-save', { state: 'idle', pendingSave: { id: 'synthetic', origin: 'https://example.test', username: 'alice@example.test', expires: Date.now() + 60000 } }],
+      ['totp-continuity', { state: 'idle', totpContinuity: { username: 'alice@example.test', remainingSeconds: 24 } }],
+      ['address-context', { state: 'idle', detectedContext: 'profile' }],
+      ['related-origin', { state: 'ready', entries: [{ handle: '3'.repeat(64), username: 'alice@example.test', related_origin: 'https://example.test' }], total: 1 }],
+    ]) {
+      await load('ready', 520, scheme, true)
+      await page.evaluate((view) => { window.view = { ok: true, origin: 'https://login.example.test', ...view } }, view)
+      await page.waitForFunction((state) => document.body.dataset.state === state, view.state)
+      await page.waitForFunction(() => document.querySelector('#origin').textContent === 'https://login.example.test')
+      if (name === 'biometric-prompt') {
+        await page.getByText('Posez votre doigt sur le capteur', { exact: true }).waitFor()
+        assert.equal(await page.locator('#state-icon').getAttribute('href'), '#i-fingerprint')
+      }
+      if (name === 'related-origin') {
+        await page.getByRole('button', { name: 'Remplir avec alice@example.test', exact: true }).waitFor()
+        await page.getByRole('button', { name: 'Remplir avec alice@example.test', exact: true }).click()
+        await page.getByText('Domaine associé détecté', { exact: true }).waitFor()
+        assert.equal(await page.evaluate(() => window.calls.some(c => c.op === 'fill')), false)
+      }
+      await page.locator('body').screenshot({ path: path.join(output, `${name}-${scheme}.png`) })
+      if (process.env.FLUXLOCK_AXE) {
+        await page.addScriptTag({ path: process.env.FLUXLOCK_AXE })
+        const result = await page.evaluate(() => axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'] } }))
+        assert.deepEqual(result.violations.map(v => v.id), [], `${name}/${scheme}: axe`)
+      }
+    }
+  }
   await load('ready')
   await page.locator('#next').click(); await page.waitForFunction(() => document.querySelector('#page-label').textContent === '11–20 sur 23')
   await page.locator('#next').click(); await page.waitForFunction(() => document.querySelector('#page-label').textContent === '21–23 sur 23')
@@ -110,7 +143,12 @@ try {
   assert.deepEqual(await page.evaluate(() => Object.keys(window.calls.find((c) => c.op === 'fill')).sort()), ['handle', 'op'])
   await load('idle')
   await page.locator('#connection > summary').click(); await page.locator('.advanced > summary').click()
+  await page.locator('body').screenshot({ path: path.join(output, 'options-light.png') })
   await page.locator('#reset').click(); assert.equal(await page.locator('#reset-dialog').evaluate((el) => el.open), true)
+  await page.screenshot({ path: path.join(output, 'reset-confirmation-light.png') })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.screenshot({ path: path.join(output, 'reset-confirmation-dark.png') })
+  await page.emulateMedia({ colorScheme: 'light' })
   await page.keyboard.press('Escape')
   assert.equal(await page.evaluate(() => window.calls.some((c) => c.op === 'reset')), false)
   assert.equal(await page.locator('#reset').evaluate((el) => el === document.activeElement), true)

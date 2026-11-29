@@ -1,0 +1,311 @@
+//! Explicit content consent, real status and recoverable concurrent versions.
+use crate::{secure_key::SecureKey, sync_journal as journal, vault::VaultContext, AppState};
+use serde::Serialize;
+use tauri::State;
+#[derive(Serialize)]
+pub struct Peer {
+    key: String,
+    last_success: Option<String>,
+    last_error: Option<String>,
+    remote_pending: i64,
+    remote_conflicts: i64,
+}
+#[derive(Serialize)]
+pub struct Status {
+    space: String,
+    peers: Vec<Peer>,
+    versions: i64,
+    unprepared: i64,
+    pending: i64,
+    conflicts: i64,
+    receiving: i64,
+}
+#[tauri::command]
+pub async fn content_sync_status(
+    state: State<'_, AppState>,
+    context: VaultContext,
+) -> Result<Status, String> {
+    content_sync_status_service(state.inner(), context).await
+}
+
+pub(crate) async fn content_sync_status_service(
+    state: &crate::AppState,
+    context: VaultContext,
+) -> Result<Status, String> {
+    let _guard = crate::vault::access(&state, &context).await?;
+    let session = state.vault_session.lock().await;
+    let user = session.as_ref().ok_or("Coffre verrouillé")?.user_id;
+    drop(session);
+    let database = state.db.lock().await;
+    let db = database.as_ref().ok_or("Coffre indisponible")?;
+    let rows:Vec<(String,Option<String>,Option<String>,i64,i64)>=sqlx::query_as("SELECT p.verifying_key,r.last_success,r.last_error,coalesce(r.remote_pending,0),coalesce(r.remote_conflicts,0) FROM sync_content_peers p LEFT JOIN sync_runtime r ON r.peer=p.verifying_key WHERE p.enabled=1 ORDER BY p.verifying_key").fetch_all(&db.pool).await.map_err(journal::sql)?;
+    let (versions,unprepared,pending):(i64,i64,i64)=sqlx::query_as("SELECT count(*),coalesce(sum(wire_version=1),0),coalesce(sum(processed=0),0) FROM sync_oplog WHERE user_id=? AND wire_version>0").bind(user).fetch_one(&db.pool).await.map_err(journal::sql)?;
+    let conflicts = sqlx::query_scalar(
+        "SELECT count(*) FROM sync_entities WHERE user_id=? AND conflict_reason IS NOT NULL",
+    )
+    .bind(user)
+    .fetch_one(&db.pool)
+    .await
+    .map_err(journal::sql)?;
+    let receiving = sqlx::query_scalar("SELECT count(*) FROM sync_incoming")
+        .fetch_one(&db.pool)
+        .await
+        .map_err(journal::sql)?;
+    Ok(Status {
+        space: journal::space(db).await?,
+        peers: rows
+            .into_iter()
+            .map(
+                |(key, last_success, last_error, remote_pending, remote_conflicts)| Peer {
+                    key,
+                    last_success,
+                    last_error,
+                    remote_pending,
+                    remote_conflicts,
+                },
+            )
+            .collect(),
+        versions,
+        unprepared,
+        pending,
+        conflicts,
+        receiving,
+    })
+}
+#[tauri::command]
+pub async fn configure_content_peer(
+    peer: String,
+    enabled: bool,
+    group: Option<String>,
+    state: State<'_, AppState>,
+    context: VaultContext,
+) -> Result<(), String> {
+    configure_content_peer_service(peer, enabled, group, state.inner(), context).await
+}
+
+pub(crate) async fn configure_content_peer_service(
+    peer: String,
+    enabled: bool,
+    group: Option<String>,
+    state: &crate::AppState,
+    context: VaultContext,
+) -> Result<(), String> {
+    let _guard = crate::vault::access(&state, &context).await?;
+    if crate::security_monitor::get_security_monitor()
+        .is_readonly()
+        .await
+    {
+        return Err("Coffre en lecture seule".into());
+    }
+    if enabled && *state.isolation_mode.lock().await {
+        return Err("Mode isolation activé".into());
+    }
+    let manager = state.transfer_manager.lock().await;
+    let tm = manager.as_ref().ok_or("Transferts indisponibles")?;
+    {
+        let store = tm.trust_store.lock().await;
+        if !store.is_unlocked()
+            || !store
+                .list_sync_devices()
+                .iter()
+                .any(|d| d.verifying_key == peer)
+        {
+            return Err("Appareil non appairé".into());
+        }
+    }
+    {
+        let database = state.db.lock().await;
+        let db = database.as_ref().ok_or("Coffre indisponible")?;
+        if let Some(group) = group.filter(|s| !s.trim().is_empty()) {
+            journal::join_space(db, group.trim()).await?;
+        }
+        sqlx::query("INSERT INTO sync_content_peers VALUES(?,?) ON CONFLICT(verifying_key) DO UPDATE SET enabled=excluded.enabled").bind(&peer).bind(enabled).execute(&db.pool).await.map_err(journal::sql)?;
+    }
+    if enabled {
+        tm.trust_store.lock().await.set_sync_enabled(true)?;
+        tm.discovery.start_mdns_discovery().await?;
+        tm.start_registry_sync(&state).await?;
+        *tm.visible.lock().await = true;
+    }
+    Ok(())
+}
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Version {
+    id: String,
+    deleted: bool,
+    signer: String,
+    created_at: String,
+    current: bool,
+}
+#[derive(Serialize)]
+pub struct Conflict {
+    object: String,
+    table: String,
+    reason: String,
+    versions: Vec<Version>,
+}
+#[tauri::command]
+pub async fn get_sync_conflicts(
+    after: Option<String>,
+    state: State<'_, AppState>,
+    context: VaultContext,
+) -> Result<Vec<Conflict>, String> {
+    get_sync_conflicts_service(after, state.inner(), context).await
+}
+
+pub(crate) async fn get_sync_conflicts_service(
+    after: Option<String>,
+    state: &crate::AppState,
+    context: VaultContext,
+) -> Result<Vec<Conflict>, String> {
+    let _guard = crate::vault::access(&state, &context).await?;
+    let user = state
+        .vault_session
+        .lock()
+        .await
+        .as_ref()
+        .ok_or("Coffre verrouillé")?
+        .user_id;
+    let database = state.db.lock().await;
+    let db = database.as_ref().ok_or("Coffre indisponible")?;
+    let rows:Vec<(String,String,String)>=sqlx::query_as("SELECT entity_uuid,entity_type,conflict_reason FROM sync_entities WHERE user_id=? AND conflict_reason IS NOT NULL AND entity_uuid>? ORDER BY entity_uuid LIMIT 64").bind(user).bind(after.unwrap_or_default()).fetch_all(&db.pool).await.map_err(journal::sql)?;
+    let mut results = Vec::new();
+    for (object, table, reason) in rows {
+        let versions=sqlx::query_as("SELECT o.op_id AS id,o.op_kind='TOMBSTONE' AS deleted,o.signer_verifying_key AS signer,o.created_at,e.applied_op=o.op_id AS current FROM sync_heads h JOIN sync_oplog o ON o.op_id=h.op_id JOIN sync_entities e ON e.entity_uuid=h.entity_uuid WHERE h.entity_uuid=? AND o.user_id=? ORDER BY o.id").bind(&object).bind(user).fetch_all(&db.pool).await.map_err(journal::sql)?;
+        results.push(Conflict {
+            object,
+            table,
+            reason,
+            versions,
+        });
+    }
+    Ok(results)
+}
+#[tauri::command]
+pub async fn get_sync_version(
+    id: String,
+    reveal: bool,
+    state: State<'_, AppState>,
+    context: VaultContext,
+) -> Result<serde_json::Value, String> {
+    get_sync_version_service(id, reveal, state.inner(), context).await
+}
+
+pub(crate) async fn get_sync_version_service(
+    id: String,
+    reveal: bool,
+    state: &crate::AppState,
+    context: VaultContext,
+) -> Result<serde_json::Value, String> {
+    let _guard = crate::vault::access(&state, &context).await?;
+    let (key, user) = {
+        let session = state.vault_session.lock().await;
+        let session = session.as_ref().ok_or("Coffre verrouillé")?;
+        (
+            session
+                .key
+                .use_key(|k| Ok::<_, String>(SecureKey::from_slice(k)))?,
+            session.user_id,
+        )
+    };
+    let trust = {
+        let manager = state.transfer_manager.lock().await;
+        manager
+            .as_ref()
+            .ok_or("Transferts indisponibles")?
+            .trust_store
+            .clone()
+    };
+    let database = state.db.lock().await;
+    let db = database.as_ref().ok_or("Coffre indisponible")?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_oplog WHERE op_id=? AND user_id=?)")
+            .bind(&id)
+            .bind(user)
+            .fetch_one(&db.pool)
+            .await
+            .map_err(journal::sql)?;
+    if !exists {
+        return Err(journal::err());
+    }
+    journal::prepare(
+        db,
+        &key,
+        &*trust.lock().await,
+        user,
+        &crate::commands::files::files_dir(&state).await?,
+    )
+    .await?;
+    let mut op = journal::read_op(db, &key, &id).await?;
+    if !reveal {
+        for field in [
+            "password",
+            "totp_secret",
+            "secret_uri",
+            "card_number",
+            "cvv",
+            "document_number",
+            "key_data",
+            "private_key",
+            "body",
+            "notes",
+            "user_handle",
+            "sd_jwt_credential",
+        ] {
+            if op.payload.get(field).is_some() {
+                journal::wipe_json(&mut op.payload[field]);
+                op.payload[field] = serde_json::json!("[masqué]");
+            }
+        }
+    }
+    Ok(std::mem::take(&mut op.payload))
+}
+#[tauri::command]
+pub async fn resolve_sync_conflict(
+    object: String,
+    chosen: String,
+    state: State<'_, AppState>,
+    context: VaultContext,
+) -> Result<(), String> {
+    resolve_sync_conflict_service(object, chosen, state.inner(), context).await
+}
+
+pub(crate) async fn resolve_sync_conflict_service(
+    object: String,
+    chosen: String,
+    state: &crate::AppState,
+    context: VaultContext,
+) -> Result<(), String> {
+    let _guard = crate::vault::access(&state, &context).await?;
+    if crate::security_monitor::get_security_monitor()
+        .is_readonly()
+        .await
+    {
+        return Err("Coffre en lecture seule".into());
+    }
+    let (key, user) = {
+        let session = state.vault_session.lock().await;
+        let session = session.as_ref().ok_or("Coffre verrouillé")?;
+        (
+            session
+                .key
+                .use_key(|k| Ok::<_, String>(SecureKey::from_slice(k)))?,
+            session.user_id,
+        )
+    };
+    let manager = state.transfer_manager.lock().await;
+    let tm = manager.as_ref().ok_or("Transferts indisponibles")?;
+    let database = state.db.lock().await;
+    let db = database.as_ref().ok_or("Coffre indisponible")?;
+    let result = journal::resolve(
+        db,
+        &key,
+        &*tm.trust_store.lock().await,
+        user,
+        &object,
+        &chosen,
+        &crate::commands::files::files_dir(&state).await?,
+    )
+    .await;
+    result
+}

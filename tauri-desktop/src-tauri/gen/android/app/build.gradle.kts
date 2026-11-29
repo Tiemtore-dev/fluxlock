@@ -42,8 +42,8 @@ android {
     }
     buildTypes {
         getByName("debug") {
+            applicationIdSuffix = ".test"
             if (testBuild) {
-                applicationIdSuffix = ".test"
                 manifestPlaceholders["fluxlockLabel"] = "FluXlock Test"
             }
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -74,6 +74,10 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    sourceSets.getByName("main") {
+        java.srcDir("../../../../android/autofill/src/main/java")
+        res.srcDir("../../../../android/autofill/src/main/res")
+    }
 }
 
 rust {
@@ -86,6 +90,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.credentials:credentials:1.5.0")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

@@ -36,7 +36,7 @@ export default function SharesPage() {
   return (
     <WorkspacePage title="Fichiers partagés" description="Vérifiez qui a accès à un document et révoquez les liens devenus inutiles."
       actions={<Link to="/files" className="workspace-link">Retour aux fichiers</Link>}>
-      <section className="workspace-panel workspace-stack" aria-labelledby="share-list">
+      <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="share-list">
         <h2 id="share-list">Liens de partage</h2>
         <SearchBar value={search} onChange={setSearch} placeholder="Rechercher par document ou destinataire…" />
         <div className="workspace-segments" role="group" aria-label="État des liens">
@@ -51,7 +51,7 @@ export default function SharesPage() {
           </div> : filtered.length === 0 ? (
           <p className="workspace-empty">{entries.length ? 'Aucun lien ne correspond à ce filtre.' : 'Aucun lien de partage enregistré.'}</p>
         ) : (
-          <ul className="workspace-list">
+          <ul className="workspace-list shares-list">
             {filtered.map(({ share, expired }) => <li key={share.id} className="workspace-row">
               <span className="workspace-icon" aria-hidden="true"><FileText size={18} /></span>
               <div className="workspace-row-copy">

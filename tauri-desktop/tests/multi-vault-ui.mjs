@@ -25,7 +25,10 @@ try {
         storeKey: () => {},
         deleteKey: (account) => { window.__deletedAliases.push(account); return true },
       }
-      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.__clipboard = text } } })
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText: async (text) => { window.__clipboard = text },
+        readText: async () => window.__clipboard,
+      } })
       window.__delayLogout = () => { delayLogout = true }
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} }
       window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (command, args = {}) => {
@@ -69,7 +72,10 @@ try {
           case 'rename_vault': selected.name = args.name.trim(); return selected
           case 'reset_vault_completely': token = null; return 'reset'
           case 'check_auto_lock': return { locked: !token }
-          case 'get_passwords': return [{ id: 1, title: selected.id === 'legacy' ? 'Private Personal Entry' : 'Private Work Entry', password: 'synthetic-secret', created_at: '2026-11-22' }]
+          case 'get_passwords': return [{ id: 1, title: selected.id === 'legacy' ? 'Private Personal Entry' : 'Private Work Entry', password: 'v2:synthetic-ciphertext', created_at: '2026-11-22' }]
+          case 'decrypt_password':
+            if (args.id !== 1 || Object.hasOwn(args, 'encrypted')) throw new Error('Invalid owned-record reveal')
+            return 'synthetic-secret'
           case 'get_secure_files': return [{ id: 1, filename: 'Vault document.txt', file_size: 100, created_at: '2026-11-22' }]
           case 'plugin:dialog|save': return new Promise((resolve) => { window.__finishSave = () => resolve('/synthetic/export.txt') })
           case 'get_secure_keys': case 'get_security_events': return []
@@ -98,7 +104,7 @@ try {
     await page.getByRole('heading', { name: 'Votre coffre', exact: true }).waitFor()
     await nav('/passwords')
     await page.getByText('Private Personal Entry', { exact: true }).waitFor()
-    await page.getByRole('button', { name: 'Copier', exact: true }).click()
+    await page.getByRole('button', { name: 'Copier le mot de passe', exact: true }).click()
     await page.waitForFunction(() => window.__clipboard === 'synthetic-secret')
     await nav('/files')
     await page.getByRole('button', { name: 'Exporter Vault document.txt', exact: true }).click()
@@ -133,6 +139,7 @@ try {
     await page.getByText('Private Work Entry', { exact: true }).waitFor()
     await lock()
     assert.equal(await page.getByRole('option', { name: 'Travail renommé' }).count(), 1)
+    if(process.env.FLUXLOCK_SCREENSHOTS)await page.screenshot({path:`${process.env.FLUXLOCK_SCREENSHOTS}/login-multi-vault-${width}-dark.png`,fullPage:true})
     await page.getByLabel('Mot de passe maître', { exact: true }).fill('never carry this to another vault')
     await page.getByLabel('Coffre', { exact: true }).selectOption('legacy')
     await page.getByLabel('Coffre', { exact: true }).and(page.locator(':enabled')).waitFor()

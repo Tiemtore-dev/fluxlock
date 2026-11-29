@@ -12,7 +12,6 @@ use super::transport::{connect_to_peer, TransportConnection, TransportListener};
 use super::trust_store::TrustStore;
 
 const SYNC_INTERVAL: Duration = Duration::from_secs(30);
-const SYNC_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CONNECTIONS: usize = 4;
 
 #[derive(Clone)]
@@ -21,10 +20,12 @@ pub(crate) struct RegistrySync {
     pub session_token: Arc<Mutex<Option<String>>>,
     pub isolation: Arc<Mutex<bool>>,
     pub token: String,
+    pub content: Option<super::content_sync::Runtime>,
 }
 
 impl RegistrySync {
     async fn check_access(&self) -> Result<(), String> {
+        if let Some(runtime)=&self.content { runtime.check().await?; }
         if *self.isolation.lock().await
             || self.session_token.lock().await.as_deref() != Some(self.token.as_str())
         {
@@ -55,7 +56,7 @@ impl RegistrySync {
                         let sync = self.clone();
                         jobs.spawn(async move {
                             if let Ok(connection) = connect_to_peer(&peer).await {
-                                let _ = tokio::time::timeout(SYNC_TIMEOUT, sync.exchange(connection, false)).await;
+                                let _ = sync.guarded_exchange(connection, false).await;
                             }
                         });
                     }
@@ -65,7 +66,7 @@ impl RegistrySync {
                     if let Ok(connection) = connection {
                         let sync = self.clone();
                         jobs.spawn(async move {
-                            let _ = tokio::time::timeout(SYNC_TIMEOUT, sync.exchange(connection, true)).await;
+                            let _ = sync.guarded_exchange(connection, true).await;
                         });
                     } else {
                         // An invalid or interrupted connection must not stop the listener.
@@ -78,7 +79,12 @@ impl RegistrySync {
         discovery.advertise_registry_sync(0).await;
     }
 
-    async fn exchange(
+    pub(crate) async fn guarded_exchange(&self,connection:TransportConnection,server:bool)->Result<(),String>{
+        if let Some(runtime)=&self.content {tokio::select! {result=self.exchange(connection,server)=>result,_=runtime.watchdog()=>Err("Synchronisation annulée".into())}}
+        else {self.exchange(connection,server).await}
+    }
+
+    pub(crate) async fn exchange(
         &self,
         mut connection: TransportConnection,
         server: bool,
@@ -96,7 +102,7 @@ impl RegistrySync {
         };
 
         if server {
-            protocol::write_message(stream, &local_proof().await?).await?;
+            write(stream, &local_proof().await?).await?;
         }
         let TransferMessage::RegistrySyncProof {
             verifying_key_b64,
@@ -112,7 +118,7 @@ impl RegistrySync {
             &signature,
         )?;
         if !server {
-            protocol::write_message(stream, &local_proof().await?).await?;
+            write(stream, &local_proof().await?).await?;
         }
 
         self.check_access().await?;
@@ -127,7 +133,7 @@ impl RegistrySync {
         };
         // Exchange in opposite order so both sides can send registers larger than the TCP buffer.
         if server {
-            protocol::write_message(
+            write(
                 stream,
                 &TransferMessage::TrustStoreSync {
                     trust_data: trust_data.clone(),
@@ -147,13 +153,26 @@ impl RegistrySync {
             .merge_authenticated_sync(&remote, &verifying_key_b64)?;
         if !server {
             self.check_access().await?;
-            protocol::write_message(stream, &TransferMessage::TrustStoreSync { trust_data })
+            write(stream, &TransferMessage::TrustStoreSync { trust_data })
                 .await?;
+        }
+        if let Some(runtime)=&self.content {
+            let result=super::content_sync::exchange(runtime,&self.trust_store,&verifying_key_b64,stream,&connection.channel_binding,server).await;
+            if runtime.check().await.is_ok(){
+                if let Some(db)=runtime.db.lock().await.as_ref(){
+                    let (success,error)=match &result{Ok(true)=>(Some(chrono::Utc::now().to_rfc3339()),None),Ok(false)=>(None,Some("Contenu non autorisé des deux côtés".into())),Err(e)=>(None,Some(e.clone()))};
+                    sqlx::query("INSERT INTO sync_runtime(peer,last_success,last_error) VALUES(?,?,?) ON CONFLICT(peer) DO UPDATE SET last_success=coalesce(excluded.last_success,last_success),last_error=excluded.last_error").bind(&verifying_key_b64).bind(success).bind(error).execute(&db.pool).await.map_err(crate::sync_journal::sql)?;
+                }
+            }
+            result?;
         }
         Ok(())
     }
 }
 
+async fn write<W:tokio::io::AsyncWriteExt+Unpin>(io:&mut W,message:&TransferMessage)->Result<(),String>{
+ tokio::time::timeout(Duration::from_secs(30),protocol::write_message(io,message)).await.map_err(|_|"Envoi du registre interrompu par le délai".to_string())?
+}
 fn proof_message(binding: &[u8; 32], server: bool) -> [u8; 33] {
     let mut message = [0; 33];
     message[0] = u8::from(server);
@@ -175,6 +194,7 @@ mod tests {
             session_token: Arc::new(Mutex::new(Some("test-session".into()))),
             isolation: Arc::new(Mutex::new(false)),
             token: "test-session".into(),
+            content: None,
         }
     }
 

@@ -12,6 +12,9 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=LocalAuthentication");
         // Link Security.framework (SecItem* / SecAccessControl for Secure Enclave keychain)
         println!("cargo:rustc-link-lib=framework=Security");
+        if target_os == "macos" {
+            println!("cargo:rustc-link-lib=framework=AppKit");
+        }
     }
 
     #[cfg(target_os = "macos")]

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Trash2, CreditCard, Eye, EyeOff, Copy } from 'lucide-react'
 import { paymentCards, type PaymentCard } from '../lib/vault-service'
@@ -7,6 +7,7 @@ import { Button, Input, Spinner, Badge } from '../design-system/atoms'
 import { SearchBar, Modal } from '../design-system/molecules'
 import { useToast } from '../design-system/organisms'
 import { useClipboard } from '../hooks/useClipboard'
+import { useRevealedSecrets } from '../hooks/useRevealedSecrets'
 
 export default function CardsPage() {
   const queryClient = useQueryClient()
@@ -22,19 +23,13 @@ export default function CardsPage() {
   const [cvv, setCvv] = useState('')
   const [notes, setNotes] = useState('')
 
-  const [decryptedMap, setDecryptedMap] = useState<Map<number, { card_number: string; cvv: string }>>(new Map())
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  function closeEditor() {
+    setShowModal(false); setTitle(''); setCardholderName(''); setCardNumber(''); setExpMonth(''); setExpYear(''); setCvv(''); setNotes('')
+  }
 
-  useEffect(() => {
-    if (decryptedMap.size === 0) return
-    if (timerRef.current) clearTimeout(timerRef.current)
-    timerRef.current = setTimeout(() => setDecryptedMap(new Map()), 60_000)
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current)
-    }
-  }, [decryptedMap.size])
+  const reveals = useRevealedSecrets<{ card_number: string; cvv: string }>()
 
-  const { data: cards = [], isLoading } = useQuery({
+  const { data: cards = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['payment-cards'],
     queryFn: paymentCards.list,
   })
@@ -61,7 +56,8 @@ export default function CardsPage() {
 
   const deleteMut = useMutation({
     mutationFn: (id: number) => paymentCards.delete(id),
-    onSuccess: () => {
+    onSuccess: (_result, id) => {
+      reveals.hide(id)
       queryClient.invalidateQueries({ queryKey: ['payment-cards'] })
       toast('Carte bancaire supprimée', 'success')
     },
@@ -69,29 +65,20 @@ export default function CardsPage() {
   })
 
   const toggleRevealCard = async (card: PaymentCard) => {
-    if (decryptedMap.has(card.id)) {
-      setDecryptedMap((prev) => {
-        const next = new Map(prev)
-        next.delete(card.id)
-        return next
-      })
-      return
-    }
     try {
-      const secret = await paymentCards.decryptSecret(card.id)
-      setDecryptedMap((prev) => new Map(prev).set(card.id, secret))
-    } catch (err) {
-      toast('Erreur déchiffrement : ' + String(err), 'error')
+      await reveals.toggle(card.id, () => paymentCards.decryptSecret(card.id))
+    } catch {
+      toast('Impossible de révéler la carte.', 'error')
     }
   }
 
   const copyCardNumber = async (card: PaymentCard) => {
     try {
-      const cached = decryptedMap.get(card.id) ?? (await paymentCards.decryptSecret(card.id))
-      copy(cached.card_number)
-      toast('Numéro de carte copié — effacé dans 30 s', 'success')
-    } catch (err) {
-      toast('Erreur déchiffrement : ' + String(err), 'error')
+      const cached = reveals.get(card.id) ?? (await paymentCards.decryptSecret(card.id))
+      await copy(cached.card_number)
+      toast('Numéro de carte copié. Effacement automatique tenté dans 30 s.', 'success')
+    } catch {
+      toast('La copie a échoué.', 'error')
     }
   }
 
@@ -108,17 +95,22 @@ export default function CardsPage() {
   return (
     <WorkspacePage
       title="Cartes bancaires"
-      description={`${cards.length} carte${cards.length === 1 ? '' : 's'} protégée${cards.length === 1 ? '' : 's'} (ChaCha20-Poly1305 + AAD)`}
+      description={isError ? 'Lecture des cartes indisponible.' : `${cards.length} carte${cards.length === 1 ? '' : 's'} protégée${cards.length === 1 ? '' : 's'}`}
       actions={
         <Button icon={Plus} onClick={() => setShowModal(true)}>
           Nouvelle carte
         </Button>
       }
     >
-      <section className="workspace-panel workspace-stack" aria-labelledby="cards-list">
+      <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="cards-list">
         <h2 id="cards-list">Cartes enregistrées</h2>
         <SearchBar value={search} onChange={setSearch} placeholder="Rechercher par titre, titulaire, réseau ou 4 derniers chiffres…" />
-        {isLoading ? (
+        {isError ? (
+          <div role="alert" className="workspace-stack">
+            <p>Impossible de lire les cartes du coffre.</p>
+            <Button variant="secondary" onClick={() => void refetch()}>Réessayer</Button>
+          </div>
+        ) : isLoading ? (
           <p role="status" className="workspace-label">
             <Spinner size={18} /> Chargement…
           </p>
@@ -127,7 +119,8 @@ export default function CardsPage() {
         ) : (
           <ul className="workspace-list">
             {filtered.map((card) => {
-              const revealed = decryptedMap.get(card.id)
+              const revealed = reveals.get(card.id)
+              const open = revealed !== undefined || reveals.isPending(card.id)
               return (
                 <li key={card.id} className="workspace-row">
                   <div className="workspace-row-copy">
@@ -143,13 +136,13 @@ export default function CardsPage() {
                     <Button
                       variant="secondary"
                       size="sm"
-                      icon={revealed ? EyeOff : Eye}
+                      icon={open ? EyeOff : Eye}
                       onClick={() => void toggleRevealCard(card)}
                     >
-                      {revealed ? 'Masquer' : 'Révéler'}
+                      {open ? 'Masquer' : 'Révéler'}
                     </Button>
                     <Button variant="secondary" size="sm" icon={Copy} onClick={() => void copyCardNumber(card)}>
-                      Copier PAN
+                      Copier le numéro
                     </Button>
                     <Button
                       variant="ghost"
@@ -168,7 +161,7 @@ export default function CardsPage() {
         )}
       </section>
 
-      <Modal open={showModal} onClose={() => setShowModal(false)} title="Nouvelle carte bancaire">
+      <Modal open={showModal} onClose={() => { if (!createMut.isPending) closeEditor() }} title="Nouvelle carte bancaire">
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -177,19 +170,19 @@ export default function CardsPage() {
           className="flex flex-col gap-4"
         >
           <Input label="Libellé de la carte" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Ex: Visa Premier Pro" required />
-          <Input label="Titulaire (cc-name)" value={cardholderName} onChange={(e) => setCardholderName(e.target.value)} placeholder="JEAN DUPONT" required />
-          <Input label="Numéro de carte (cc-number — validé Luhn)" value={cardNumber} onChange={(e) => setCardNumber(e.target.value)} placeholder="4532 0151 1283 0366" required />
-          <div className="grid grid-cols-3 gap-3">
+          <Input label="Titulaire de la carte" value={cardholderName} onChange={(e) => setCardholderName(e.target.value)} placeholder="JEAN DUPONT" required />
+          <Input label="Numéro de carte" value={cardNumber} onChange={(e) => setCardNumber(e.target.value)} placeholder="4532 0151 1283 0366" required />
+          <div className="card-expiry-fields">
             <Input label="Mois (MM)" value={expMonth} onChange={(e) => setExpMonth(e.target.value)} placeholder="08" required />
             <Input label="Année (AAAA)" value={expYear} onChange={(e) => setExpYear(e.target.value)} placeholder="2029" required />
-            <Input label="CVV / CVC" type="password" value={cvv} onChange={(e) => setCvv(e.target.value)} placeholder="123" required />
+            <Input label="Cryptogramme (CVV / CVC)" type="password" value={cvv} onChange={(e) => setCvv(e.target.value)} placeholder="123" required />
           </div>
           <Input label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Plafond, banque…" />
           <div className="flex gap-3 pt-2">
             <Button type="submit" fullWidth icon={CreditCard} loading={createMut.isPending}>
               Chiffrer et enregistrer
             </Button>
-            <Button type="button" variant="secondary" fullWidth onClick={() => setShowModal(false)}>
+            <Button type="button" variant="secondary" fullWidth disabled={createMut.isPending} onClick={closeEditor}>
               Annuler
             </Button>
           </div>

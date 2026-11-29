@@ -6,17 +6,21 @@ pub(crate) fn state() -> AppState {
     let token = Arc::new(Mutex::new(None));
     AppState {
         autofill: Arc::new(crate::autofill::Service::default()),
-        auth_lifecycle: RwLock::new(()),
-        vault_catalog: Mutex::new(None),
-        selected_vault: Mutex::new(None),
-        vault_session: Mutex::new(None),
+        #[cfg(desktop)]
+        ssh_agent: std::sync::Arc::new(crate::ssh_agent::Manager::default()),
+        #[cfg(desktop)]
+        cli_service: std::sync::Arc::new(crate::cli::service::Controller::default()),
+        auth_lifecycle: Arc::new(RwLock::new(())),
+        vault_catalog: Arc::new(Mutex::new(None)),
+        selected_vault: Arc::new(Mutex::new(None)),
+        vault_session: Arc::new(Mutex::new(None)),
         db: Arc::new(Mutex::new(None)),
         current_user_id: Arc::new(Mutex::new(None)),
         session_token: token.clone(),
         session: token,
         last_activity: Arc::new(Mutex::new(std::time::Instant::now())),
         auto_lock_minutes: Arc::new(Mutex::new(15)),
-        threat_reactor: Mutex::new(Arc::new(crate::threat_reactor::ThreatReactor::new())),
+        threat_reactor: Arc::new(Mutex::new(Arc::new(crate::threat_reactor::ThreatReactor::new()))),
         transfer_manager: Arc::new(Mutex::new(None)),
         decrypted_temp_files: Arc::new(Mutex::new(Vec::new())),
         data_dir: Arc::new(Mutex::new(None)),
@@ -432,6 +436,16 @@ async fn vault_backup_authenticates_identity_and_restores_only_its_destination()
         .await
         .unwrap();
     add_password(&state, &context(&a), "Saved from A").await;
+    let source_key = crate::get_or_fetch_vault_key(&state, 1).await.unwrap();
+    let (document_id, crypto_root) = {
+        let guard = state.db.lock().await;
+        let db = guard.as_ref().unwrap();
+        let input:crate::commands::CreateIdentityDocumentRequest=serde_json::from_value(serde_json::json!({"doc_type":"passport","title":"Source document","full_name":"Alice synthétique","document_number":"PRESERVED-SYNTHETIC-NUMBER"})).unwrap();
+        let id = crate::identity_store::create(db, &source_key, 1, &input)
+            .await
+            .unwrap();
+        (id, crate::identity_store::root(db).await.unwrap())
+    };
     let a_dir = state.data_dir.lock().await.clone().unwrap();
     let archive = {
         let db = state.db.lock().await;
@@ -479,19 +493,40 @@ async fn vault_backup_authenticates_identity_and_restores_only_its_destination()
             .name,
         "Destination B"
     );
-    assert_eq!(
-        state
-            .db
-            .lock()
+    {
+        let guard = state.db.lock().await;
+        let db = guard.as_ref().unwrap();
+        let row = db.get_passwords(1).await.unwrap().remove(0);
+        assert!(row.crypto_id.is_some());
+        assert_eq!(
+            crate::password_store::decrypt(&row, &crypto_root, "title", &row.title, &source_key)
+                .unwrap(),
+            "Saved from A"
+        );
+    }
+    {
+        let guard = state.db.lock().await;
+        let db = guard.as_ref().unwrap();
+        let restored_root = crate::identity_store::root(db).await.unwrap();
+        assert_eq!(restored_root, crypto_root);
+        let doc = db
+            .get_identity_document(document_id, 1)
             .await
-            .as_ref()
             .unwrap()
-            .get_passwords(1)
-            .await
-            .unwrap()[0]
-            .title,
-        "Saved from A"
-    );
+            .unwrap();
+        assert_eq!(
+            crate::identity_store::decrypt(
+                &doc,
+                &restored_root,
+                "document_number",
+                &doc.document_number,
+                &source_key
+            )
+            .unwrap()
+            .as_str(),
+            "PRESERVED-SYNTHETIC-NUMBER"
+        );
+    }
     let source = Database::new(&a_dir.join("sv.db")).await.unwrap();
     assert_eq!(
         source.get_passwords(1).await.unwrap()[0].title,

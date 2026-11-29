@@ -60,8 +60,8 @@ export default function ResetVaultPage() {
           </div>
         </form>
       ) : (
-        <section className="workspace-panel workspace-stack max-w-xl">
-          <h2>Supprimer les données de ce coffre</h2>
+        <section className="workspace-panel workspace-stack max-w-xl reset-introduction">
+          <h2>Effacer le contenu du coffre</h2>
           <p className="workspace-danger">Le compte, les identifiants, les fichiers chiffrés, les clés et l’historique local seront supprimés.</p>
           <p>Créez une sauvegarde avant de continuer si vous souhaitez conserver une copie.</p>
           <div className="workspace-actions">

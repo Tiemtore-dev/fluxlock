@@ -1,5 +1,5 @@
 use crate::{AppState, ShareFileRequest, ShareFileResponse};
-use crate::crypto::{encrypt_field_secure, decrypt_data_secure};
+use crate::crypto::{encrypt_field_secure};
 use crate::security_monitor::get_security_monitor;
 use crate::database::FileShare;
 use tauri::State;
@@ -153,8 +153,7 @@ pub async fn get_user_shares(state: State<'_, AppState>,
         share.encrypted_key = String::new();
         if share.filename.is_none() {
             if let Ok(Some(file)) = db.get_secure_file(share.file_id, user_id).await {
-                let name = decrypt_data_secure(&file.filename, &encryption_key)
-                    .unwrap_or(file.filename);
+                let name = crate::file_catalog::read_metadata(&file,&encryption_key)?.filename;
                 share.filename = Some(name);
             }
         }

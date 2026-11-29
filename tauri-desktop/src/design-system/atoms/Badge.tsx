@@ -16,7 +16,7 @@ const variantColors: Record<BadgeVariant, { bg: string; text: string; dot?: stri
   warning:  { bg: 'var(--warning-muted)', text: 'var(--warning)', dot: 'var(--warning)' },
   danger:   { bg: 'var(--danger-muted)',  text: 'var(--danger)',  dot: 'var(--danger)' },
   info:     { bg: 'var(--info-muted)',    text: 'var(--info)',    dot: 'var(--info)' },
-  accent:   { bg: 'var(--accent-muted)',  text: 'var(--accent)',  dot: 'var(--accent)' },
+  accent:   { bg: 'var(--accent-muted)',  text: 'var(--accent-text)',  dot: 'var(--accent)' },
 }
 
 export function Badge({ children, variant = 'default', dot = false, size = 'sm', className = '' }: BadgeProps) {
@@ -35,8 +35,8 @@ export function Badge({ children, variant = 'default', dot = false, size = 'sm',
       fontSize: isSmall ? 'var(--text-xs)' : 'var(--text-sm)',
       fontWeight: 500,
       fontFamily: 'var(--font-body)',
-      whiteSpace: 'nowrap',
-      letterSpacing: 'var(--tracking-wide)',
+      whiteSpace: 'normal',
+      letterSpacing: 'var(--tracking-normal)',
     }}>
       {dot && (
         <span style={{

@@ -149,10 +149,23 @@ Cliquez sur le bouton de **régénération** pour obtenir un nouveau mot de pass
 
 ### Actions rapides
 
-- **Copier** : cliquez sur le mot de passe pour le copier dans le presse-papiers
+- **Copier** : cliquez sur l'icône de copie pour copier le mot de passe dans le presse-papiers
 - **Révéler** : cliquez sur l'icône œil pour afficher le mot de passe en clair
 - **Modifier** : cliquez sur l'icône crayon pour éditer les informations
 - **Supprimer** : cliquez sur l'icône corbeille (avec confirmation)
+
+Chaque révélation de mot de passe, de carte (PAN/CVV) ou de numéro de document
+se masque après **60 secondes**. Révéler une autre entrée ne prolonge pas cette
+durée. **Masquer** retire la révélation et annule l'affichage d'une réponse encore
+en attente ; quitter la page retire ses révélations. Une copie seule ne crée pas
+de révélation conservée. Ces retraits de références ne garantissent pas
+l'effacement physique de toutes les copies en mémoire JavaScript.
+
+Si un identifiant possède un TOTP, **Code 2FA** génère puis copie un code courant.
+Sa durée est recalculée depuis la fenêtre fournie par le coffre. Un code reçu
+après expiration est refusé ; après reprise de la page, un code périmé est masqué.
+Une copie qui se termine après expiration est signalée comme échouée et son
+effacement est tenté si le presse-papiers peut encore être vérifié.
 
 ### Import / Export CSV
 
@@ -221,29 +234,48 @@ Depuis la barre latérale, cliquez sur **Clés crypto**.
 
 | Type | Usage |
 |:---|:---|
-| **SSH** | Connexion à des serveurs distants |
-| **API** | Tokens et clés d'accès aux APIs |
-| **GPG** | Chiffrement et signature d'emails |
-| **Encryption** | Clés de chiffrement génériques |
+| **SSH** | Paire Ed25519 au format OpenSSH |
+| **Jeton API / local** | Génération d'un jeton local aléatoire de 256 bits, ou stockage d'un jeton fourni par un service |
+| **Signature** | Ed25519 ou ML-DSA-65 ; ces clés ne sont pas des certificats OpenPGP |
+| **Chiffrement / KEM** | AES-256-GCM, ChaCha20-Poly1305, X25519 ou ML-KEM-768 |
+| **Contenu opaque** | Import seulement : texte chiffré sans validation du format cryptographique |
+
+Un jeton local généré n'est pas activé chez un fournisseur d'API. Les anciennes
+entrées GPG restent consultables avec leur format indiqué comme non qualifié.
 
 ### Générer une clé
 
 1. Cliquez sur **Générer une clé**
-2. Choisissez un **nom** et un **type**
-3. La paire de clés (publique + privée) est générée et stockée dans le coffre
+2. Choisissez un **nom**, un **type** et un **algorithme** compatible
+3. La clé symétrique ou la paire de clés est générée et stockée dans le coffre
 
 ### Importer une clé
 
 1. Cliquez sur **Importer**
-2. Collez les données de la clé et renseignez un nom et un type
+2. Renseignez un nom, un type et un algorithme, puis collez les données
+3. Un import typé doit respecter le format et la correspondance public/privé.
+   En cas de refus, corrigez les données ou choisissez explicitement le contenu
+   opaque si vous souhaitez seulement le conserver sans validation
+
+Le nom est limité à 256 octets sans caractères de contrôle et le contenu à 64 Kio.
+SSH accepte une clé privée OpenSSH Ed25519 non chiffrée seule, ou la paire
+`privée|||publique`. Les clés SSH protégées par phrase secrète sont refusées par
+cet import. Les formats Ed25519, X25519 et ML-KEM exportés par le coffre utilisent
+ses enveloppes propres avec ce séparateur ; ML-DSA utilise PKCS#8 et SPKI en PEM.
+Les clés symétriques et jetons locaux typés utilisent exactement 64 caractères
+hexadécimaux. Un jeton externe ou un autre format peut être conservé comme opaque.
 
 ### Consulter une clé
 
 1. Cliquez sur l'icône œil pour **révéler** les données de la clé
-2. Pour les clés SSH, la clé publique et la clé privée sont affichées séparément
-3. Utilisez le bouton **Copier** pour copier une clé dans le presse-papiers
+2. Pour les paires reconnues, la clé publique et la clé privée sont affichées séparément
+3. Utilisez **Copier** pour récupérer explicitement la partie souhaitée ; le contenu opaque est copié en entier
 
-> **Sécurité** : les clés déchiffrées sont automatiquement effacées de la mémoire après **60 secondes** d'inactivité.
+> L'affichage d'une clé générée ou révélée se ferme après **60 secondes**, même
+> en cas d'activité. La fermeture retire sa référence de la vue ; JavaScript ne
+> permet pas de garantir l'effacement physique de toutes les copies en mémoire.
+> Après une copie, un effacement est tenté dans 30 secondes si le presse-papiers
+> contient encore le même texte. Les permissions du système peuvent le refuser.
 
 ---
 
@@ -307,29 +339,42 @@ FluXlock surveille votre système de fichiers en temps réel. Le panneau de séc
 
 ## Sauvegarde et restauration
 
-Depuis la barre latérale, cliquez sur **Backup**.
+Depuis la barre latérale, cliquez sur **Sauvegardes**.
 
 ### Créer une sauvegarde
 
-1. Saisissez votre **mot de passe maître**
-2. Cliquez sur **Créer un backup**
-3. Le fichier de sauvegarde chiffré (`.svbackup`) est créé
-4. Sur Android, la sauvegarde est automatiquement copiée dans le dossier Documents
+1. Saisissez le **mot de passe maître** du coffre sélectionné.
+2. Cliquez sur **Créer la sauvegarde**.
+3. Conservez le fichier chiffré `.svbackup` et son mot de passe dans des lieux appropriés.
+4. Sur Android, une copie est enregistrée dans **Documents/FluXlock** ; son emplacement est affiché.
+
+La sauvegarde comprend toute la base du coffre, dont mots de passe, cartes,
+TOTP, notes, documents d'identité, passkeys et clés, ainsi que les documents et
+pièces jointes stockés dans son dossier de fichiers. Le trousseau système, la
+biométrie, les autres coffres, l'identité réseau de l'appareil et la configuration
+extérieure au coffre ne sont pas embarqués.
+
+Les nouvelles sauvegardes n'ont pas de plafond fixe de taille totale. Elles sont
+traitées par blocs, avec de l'espace disque temporaire. Une pièce jointe
+référencée mais absente provoque une erreur de création. Les nouvelles archives
+requièrent la version mise à jour de FluXlock ; les anciennes archives JSON
+intègres restent lisibles.
 
 ### Restaurer une sauvegarde
 
-1. Cliquez sur **Restaurer** à côté d'une sauvegarde existante, ou importez un fichier `.svbackup`
-2. Saisissez le **mot de passe maître** qui a été utilisé lors de la création de la sauvegarde
-3. Confirmez la restauration
-4. L'application redémarre automatiquement après la restauration
+1. Cliquez sur **Restaurer** à côté d'une archive, ou sur **Ouvrir un fichier .svbackup**.
+2. Saisissez le **mot de passe de la sauvegarde** et le **mot de passe du coffre actuel**.
+3. Confirmez **Restaurer et remplacer**.
+4. Après réussite, déverrouillez le coffre avec le mot de passe de la sauvegarde.
 
-### Informations de sauvegarde
+La restauration remplace le contenu du coffre sélectionné et conserve son nom
+local. Une archive refusée laisse ses données actuelles préservées. La biométrie
+doit être réenrôlée après restauration.
 
-Chaque backup affiche :
-- Le **nom d'utilisateur** et l'**appareil** d'origine
-- Le **nombre de mots de passe** et de **fichiers** inclus
-- La **date de création**
-- La **version** de l'application au moment du backup
+Les métadonnées de l'archive indiquent sa date, sa version, le compte et
+l'appareil d'origine et les nombres de mots de passe et de fichiers. La page
+présente la date, le compte et l'appareil pour aider au choix ; l'intégrité est
+vérifiée à la restauration avec le mot de passe.
 
 ---
 
@@ -434,3 +479,29 @@ Oui. FluXlock vérifie automatiquement les nouvelles versions via GitHub et vous
 ### Puis-je utiliser FluXlock sur plusieurs appareils ?
 
 Oui. Installez FluXlock sur chaque appareil, créez un compte sur chacun, puis utilisez la fonction **Transfert** pour envoyer vos données d'un appareil à l'autre. Vous pouvez également jumeler vos appareils dans les **Paramètres** pour simplifier les transferts futurs.
+
+### Passkeys — parcours Personnel en qualification
+
+Activez « Passkeys pour ce site » dans l’extension Chromium compatible, puis
+lancez la création ou la connexion depuis les réglages du site. Confirmez dans
+FluXlock ; lors d’une connexion, choisissez le compte dans l’extension. Le site
+doit valider la réponse avant de confirmer votre connexion. Une ancienne entrée
+marquée dans le coffre demande une nouvelle inscription depuis le site.
+
+Les cérémonies locales ES256 et Ed25519 sont testées ; la qualification du paquet
+installé et des services publics reste ouverte. Aucun statut de certification
+FIDO n’est revendiqué. Les anciens documents signalés dans Fichiers gardent
+leur lisibilité ; leur nom et leur contenu n’avaient pas de liaison authentifiée.
+Vérifiez-les avant réimport pour obtenir le nouveau format lié à leur fiche.
+
+### Extension Chromium0.5.0 : enregistrer une saisie
+
+Dans les options de l’extension, activer les propositions pour le site HTTPS
+voulu. Après une saisie envoyée, le badge + mène à une proposition indiquant
+le site source. Vérifier que le site a accepté ce mot de passe, puis confirmer
+son identité dans FluXlock et choisir une nouvelle fiche ou une fiche précise
+à mettre à jour. « Pas cette fois » efface la proposition ; « Ne plus proposer
+pour ce site » désactive son observation. Le délai de la proposition est de deux
+minutes. La capture manuelle et la génération d’un mot de passe fort sont aussi
+accessibles dans les options. L’extension exige l’application native mise à jour.
+Voir [les étapes et limites](../browser-extension/README.md).

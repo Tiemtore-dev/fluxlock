@@ -14,6 +14,32 @@ pub fn canonical(value: &str) -> Result<String, String> {
     Ok(url.origin().ascii_serialization())
 }
 
+/// Extract up to 16 deduplicated canonical HTTPS origins from a stored multi-line or comma-separated URL field.
+pub fn all_canonical(stored: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in stored.split(['\n', '\r', ',']) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(origin) = canonical(trimmed) {
+            if !out.contains(&origin) {
+                out.push(origin);
+                if out.len() >= 16 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Registrable HTTPS domain (eTLD+1) using the Public Suffix List, never matching bare public suffixes or IPs.
+pub fn registrable_domain(origin_or_url: &str) -> Option<String> {
+    let canon = canonical(origin_or_url).ok()?;
+    secure_vault_crypto::webauthn::registrable_https_domain(&canon)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +77,17 @@ mod tests {
         ] {
             assert!(canonical(wrong).is_err());
         }
+        assert_eq!(
+            all_canonical("https://example.com/login\nhttps://www.example.com/\nhttps://example.com/other"),
+            vec!["https://example.com".to_string(), "https://www.example.com".to_string()]
+        );
+        assert_eq!(
+            registrable_domain("https://auth.example.com"),
+            registrable_domain("https://www.example.com")
+        );
+        assert_ne!(
+            registrable_domain("https://a.github.io"),
+            registrable_domain("https://b.github.io")
+        );
     }
 }

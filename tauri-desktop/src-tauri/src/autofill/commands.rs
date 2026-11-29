@@ -86,7 +86,10 @@ pub async fn autofill_revoke(
     Ok(())
 }
 fn check_window(p: &Pending, id: &str, window: &WebviewWindow) -> Result<(), String> {
-    if p.id != id || p.window != window.label() || Instant::now() >= p.expires {
+    check_label(p, id, window.label())
+}
+fn check_label(p: &Pending, id: &str, label: &str) -> Result<(), String> {
+    if p.id != id || p.window != label || Instant::now() >= p.expires {
         return Err("Fenêtre ou demande expirée".into());
     }
     Ok(())
@@ -98,6 +101,12 @@ pub async fn autofill_prompt(
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
     let _life = state.auth_lifecycle.read().await;
+    let vault_name = state
+        .selected_vault
+        .lock()
+        .await
+        .as_ref()
+        .map(|v| v.descriptor.name.clone());
     let guard = state.autofill.pending.lock().await;
     let p = guard.as_ref().ok_or("Demande expirée")?;
     check_window(p, &request_id, &window)?;
@@ -109,6 +118,10 @@ pub async fn autofill_prompt(
         "passkey"
     } else if p.card_mode {
         "fill_card"
+    } else if p.totp_mode {
+        "fill_totp"
+    } else if p.profile_mode {
+        "fill_profile"
     } else {
         "fill"
     };
@@ -116,9 +129,9 @@ pub async fn autofill_prompt(
         .save_payload
         .as_ref()
         .map(|(u, _)| u.as_str())
-        .or_else(|| p.passkey_request.as_ref().map(|r| r.username.as_str()));
+        .or_else(|| p.passkey_request.as_ref().map(|r| r.user_name.as_str()));
     Ok(
-        serde_json::json!({"kind":kind,"origin":p.target.as_ref().map(|t|&t.origin),"username":save_username,"fingerprint":p.fingerprint,"browser_confirmed":p.browser_confirmed}),
+        serde_json::json!({"kind":kind,"vault_name":vault_name,"origin":p.target.as_ref().map(|t|&t.origin),"username":save_username,"fingerprint":p.fingerprint,"browser_confirmed":p.browser_confirmed,"passkey_mode":p.passkey_request.as_ref().map(|r|r.mode.as_str()),"rp_id":p.passkey_request.as_ref().map(|r|r.rp_id.as_str()),"save_review":p.authenticated && p.save_payload.is_some(),"save_candidates":if p.authenticated {p.save_candidates.iter().map(|c|serde_json::json!({"handle":c.handle,"title":c.title,"hint":c.hint})).collect::<Vec<_>>()}else{Vec::new()}}),
     )
 }
 #[tauri::command]
@@ -161,9 +174,23 @@ pub async fn autofill_cancel_native(
 pub async fn autofill_authenticate(
     request_id: String,
     password: Option<String>,
+    save_username: Option<String>,
     window: WebviewWindow,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+) -> Result<(), String> {
+    authenticate_inner(request_id, password, save_username, window.label().to_owned(), app, &state).await
+}
+
+// Shared verifier for the dedicated native window and authenticated browser
+// channel. Neither path creates a general application session.
+pub(super) async fn authenticate_inner<R: tauri::Runtime>(
+    request_id: String,
+    password: Option<String>,
+    save_username: Option<String>,
+    label: String,
+    app: tauri::AppHandle<R>,
+    state: &AppState,
 ) -> Result<(), String> {
     let password = password.map(Zeroizing::new);
     let (user, dir, expected_vault) = {
@@ -171,9 +198,18 @@ pub async fn autofill_authenticate(
         let vault = selected(&state).await?;
         let mut guard = state.autofill.pending.lock().await;
         let p = guard.as_mut().ok_or("Demande absente")?;
-        check_window(p, &request_id, &window)?;
+        check_label(p, &request_id, &label)?;
         if p.target.is_none() || p.vault_id != vault || p.authenticated || p.verifying {
             return Err("Authentification refusée".into());
+        }
+        if let Some(username) = save_username {
+            if username.len() > 1024 || username.chars().any(char::is_control) {
+                return Err("Identifiant incompatible".into());
+            }
+            p.save_payload
+                .as_mut()
+                .ok_or("Cette demande n’est pas un enregistrement")?
+                .0 = username.trim().to_owned();
         }
         p.accepted = true;
         p.verifying = true;
@@ -202,7 +238,7 @@ pub async fn autofill_authenticate(
             {
                 let pending = state.autofill.pending.lock().await;
                 let p = pending.as_ref().ok_or("Demande annulée")?;
-                check_window(p, &request_id, &window)?;
+                check_label(p, &request_id, &label)?;
                 if !p.verifying || p.vault_id != expected_vault {
                     return Err("Demande annulée".into());
                 }
@@ -219,7 +255,7 @@ pub async fn autofill_authenticate(
                 {
                     let pending = state.autofill.pending.lock().await;
                     let p = pending.as_ref().ok_or("Demande annulée")?;
-                    check_window(p, &request_id, &window)?;
+                    check_label(p, &request_id, &label)?;
                     if !p.verifying || p.vault_id != expected_vault {
                         return Err("Demande annulée".into());
                     }
@@ -264,7 +300,7 @@ pub async fn autofill_authenticate(
     let vault = selected(&state).await?;
     let mut guard = state.autofill.pending.lock().await;
     let p = guard.as_mut().ok_or("Demande annulée")?;
-    check_window(p, &request_id, &window)?;
+    check_label(p, &request_id, &label)?;
     if p.vault_id != vault || !p.verifying {
         return Err("Demande annulée".into());
     }
@@ -274,280 +310,79 @@ pub async fn autofill_authenticate(
     let db = db_guard.as_ref().ok_or("Base indisponible")?;
     let target_origin = p.target.as_ref().ok_or("Site absent")?.origin.clone();
 
-    if let Some((save_username, save_password)) = p.save_payload.take() {
-        // Capture & Save : enregistre ou met à jour l'identifiant capturé depuis le navigateur
-        // avec chiffrement ChaCha20-Poly1305 lié par AAD (v2:aad:), puis verrouille immédiatement le coffre.
-        let enc_pw = crate::crypto::encrypt_field_secure(
-            &save_password,
-            &key,
-            user.id,
-            "passwords",
-            "password",
-        )?;
-        let title_str = target_origin
-            .strip_prefix("https://")
-            .unwrap_or(&target_origin)
-            .to_string();
-        let enc_title = crate::crypto::encrypt_field_secure(
-            &title_str,
-            &key,
-            user.id,
-            "passwords",
-            "title",
-        )?;
-        let enc_user = if save_username.is_empty() {
-            None
-        } else {
-            Some(crate::crypto::encrypt_field_secure(
-                &save_username,
-                &key,
-                user.id,
-                "passwords",
-                "username",
-            )?)
-        };
-        let enc_url = crate::crypto::encrypt_field_secure(
-            &target_origin,
-            &key,
-            user.id,
-            "passwords",
-            "url",
-        )?;
-        let enc_cat = crate::crypto::encrypt_field_secure(
-            "Web",
-            &key,
-            user.id,
-            "passwords",
-            "category",
-        )?;
-
-        // Vérifier s'il existe déjà une entrée pour cette origine et ce même username
-        let existing_rows = db.get_passwords(user.id).await.map_err(|e| e.to_string())?;
-        let mut updated_existing = false;
-        for row in existing_rows {
-            let Some(ref u_enc) = row.url else { continue };
-            let Ok(u_plain) = crate::crypto::decrypt_field_secure(u_enc, &key, user.id, "passwords", "url") else { continue };
-            if super::origin::canonical(&u_plain).ok().as_deref() != Some(target_origin.as_str()) {
-                continue;
-            }
-            let row_user = row
-                .username
-                .as_ref()
-                .and_then(|usr| crate::crypto::decrypt_field_secure(usr, &key, user.id, "passwords", "username").ok())
-                .unwrap_or_default();
-            if row_user == save_username {
-                db.update_password(
-                    row.id,
-                    user.id,
-                    &row.title,
-                    enc_user.as_deref(),
-                    &enc_pw,
-                    Some(&enc_url),
-                    row.notes.as_deref(),
-                    row.category.as_deref(),
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-                let _ = db.log_action(user.id, "UPDATE", "password", Some(row.id)).await;
-                updated_existing = true;
-                break;
-            }
-        }
-
-        if !updated_existing {
-            let new_id = db
-                .create_password(
-                    user.id,
-                    &enc_title,
-                    enc_user.as_deref(),
-                    &enc_pw,
-                    Some(&enc_url),
-                    None,
-                    Some(&enc_cat),
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            let _ = db.log_action(user.id, "CREATE", "password", Some(new_id)).await;
-        }
-
-        check_window(p, &request_id, &window)?;
-        p.saved_done = true;
+    if let Some((save_username, _)) = p.save_payload.as_ref() {
+        p.save_candidates = save::prepare(db, &key, user.id, &target_origin, save_username).await?;
+        check_label(p, &request_id, &label)?;
+        let close_window = p.extension_save_review;
+        p.user = user.id;
+        p.key = Some(key);
         p.authenticated = true;
-        p.key = None; // Zeroize la clé immédiatement après écriture SQLite
         p.expires = Instant::now() + Duration::from_secs(30);
-        drop(db_guard);
-        drop(guard);
-        crate::commands::session::lock_vault_data(&state).await;
-        let _ = app.emit("autofill-vault-locked", ());
-        let _ = window.close();
+        // Captured password is not written yet; legacy migration may have run.
+        // When extension_save_review is enabled, close any master-password fallback window
+        // immediately so review happens inside the extension without re-opening FluXlock.
+        if close_window {
+            drop(db_guard);
+            drop(guard);
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.close();
+            }
+        }
         return Ok(());
     }
 
-    if let Some(pk_req) = p.passkey_request.take() {
-        // Cérémonie Passkey WebAuthn Level 3 Zéro-Friction :
-        // 1. Si une Passkey existe déjà pour ce rp_id (et ce compte), signe immédiatement une assertion webauthn.get.
-        // 2. Sinon, génère une nouvelle Passkey résidente COSE EdDSA (-8) webauthn.create, chiffre la clé privée (v2:aad:)
-        //    et retourne uniquement la clé publique et l'attestation.
-        let existing_pks = db.get_passkeys(user.id).await.map_err(|e| e.to_string())?;
-        let mut matched_pk = None;
-        for row in existing_pks {
-            if row.rp_id.eq_ignore_ascii_case(&pk_req.rp_id) {
-                let row_user = crate::crypto::decrypt_field_secure(
-                    &row.user_name,
-                    &key,
-                    user.id,
-                    "passkeys",
-                    "user_name",
-                )
-                .unwrap_or_default();
-                if pk_req.username.is_empty() || row_user.eq_ignore_ascii_case(&pk_req.username) {
-                    matched_pk = Some((row, row_user));
-                    break;
-                }
-            }
-        }
-
-        let passkey_json = if let Some((pk_row, row_user)) = matched_pk {
-            let priv_b64 = Zeroizing::new(crate::crypto::decrypt_field_secure(
-                &pk_row.private_key,
-                &key,
-                user.id,
-                "passkeys",
-                "private_key",
-            )?);
-            let user_handle = crate::crypto::decrypt_field_secure(
-                &pk_row.user_handle,
-                &key,
-                user.id,
-                "passkeys",
-                "user_handle",
-            )
-            .ok();
-            let assertion = secure_vault_crypto::authenticate_passkey_assertion(
-                &pk_row.rp_id,
-                &pk_row.credential_id,
-                &priv_b64,
-                pk_row.sign_count as u32,
-                &pk_req.challenge_b64url,
-                &target_origin,
-                user_handle.as_deref(),
-            )
-            .map_err(|e| format!("Erreur signature Passkey: {}", e))?;
-            db.update_passkey_sign_count(pk_row.id, user.id, assertion.new_sign_count as i64)
-                .await
-                .map_err(|e| e.to_string())?;
-            let _ = db.log_action(user.id, "AUTHENTICATE", "passkey", Some(pk_row.id)).await;
-            serde_json::json!({
-                "state": "passkey_once",
-                "mode": "get",
-                "request_id": p.id,
-                "credential_id_b64url": assertion.credential_id_b64url,
-                "rp_id": assertion.rp_id,
-                "user_name": row_user,
-                "user_handle_b64url": assertion.user_handle_b64url,
-                "authenticator_data_b64url": assertion.authenticator_data_b64url,
-                "client_data_json_b64url": assertion.client_data_json_b64url,
-                "signature_b64url": assertion.signature_b64url,
-                "new_sign_count": assertion.new_sign_count,
-            })
+    if let Some(request) = p.passkey_request.clone() {
+        if request.mode == "create" {
+            let prepared =
+                crate::passkey_service::prepare_registration(db, &key, user.id, &request).await?;
+            check_label(p, &request_id, &label)?;
+            p.passkey_result = Some(prepared.credential.clone());
+            p.passkey_registration = Some(prepared);
+            p.key = None;
         } else {
-            let effective_user = if pk_req.username.is_empty() {
-                user.email.clone()
-            } else {
-                pk_req.username.clone()
-            };
-            let user_handle_raw = format!("fluxlock-user-{}-{}", user.id, effective_user);
-            let created = secure_vault_crypto::create_passkey_credential(
-                &pk_req.rp_id,
-                &pk_req.rp_name,
-                user_handle_raw.as_bytes(),
-                &effective_user,
-                &effective_user,
-                &pk_req.challenge_b64url,
-                &target_origin,
-            )
-            .map_err(|e| format!("Erreur création Passkey: {}", e))?;
-
-            let enc_handle = crate::crypto::encrypt_field_secure(
-                &created.user_handle_b64url,
-                &key,
-                user.id,
-                "passkeys",
-                "user_handle",
-            )?;
-            let enc_uname = crate::crypto::encrypt_field_secure(
-                &created.user_name,
-                &key,
-                user.id,
-                "passkeys",
-                "user_name",
-            )?;
-            let enc_dname = crate::crypto::encrypt_field_secure(
-                &created.user_display_name,
-                &key,
-                user.id,
-                "passkeys",
-                "user_display_name",
-            )?;
-            let enc_priv = crate::crypto::encrypt_field_secure(
-                &created.private_key_b64url,
-                &key,
-                user.id,
-                "passkeys",
-                "private_key",
-            )?;
-
-            let pk_id = db
-                .create_passkey(
-                    user.id,
-                    &created.credential_id_b64url,
-                    &created.rp_id,
-                    &created.rp_name,
-                    &enc_handle,
-                    &enc_uname,
-                    &enc_dname,
-                    created.cose_algorithm as i64,
-                    &created.public_key_b64url,
-                    &enc_priv,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            let _ = db.log_action(user.id, "CREATE", "passkey", Some(pk_id)).await;
-            serde_json::json!({
-                "state": "passkey_once",
-                "mode": "create",
-                "request_id": p.id,
-                "credential_id_b64url": created.credential_id_b64url,
-                "rp_id": created.rp_id,
-                "user_name": created.user_name,
-                "user_handle_b64url": created.user_handle_b64url,
-                "public_key_b64url": created.public_key_b64url,
-                "cose_public_key_b64url": created.cose_public_key_b64url,
-                "authenticator_data_b64url": created.authenticator_data_b64url,
-                "client_data_json_b64url": created.client_data_json_b64url,
-            })
-        };
-
-        check_window(p, &request_id, &window)?;
-        p.passkey_result = Some(passkey_json);
+            let found = crate::passkey_service::candidates(db, &key, user.id, &request).await?;
+            check_label(p, &request_id, &label)?;
+            p.candidates = found
+                .into_iter()
+                .map(|candidate| Candidate {
+                    handle: token(),
+                    id: candidate.id,
+                    stamp: candidate.stamp,
+                    username: candidate.username,
+                    has_totp: false,
+                    related_origin: None,
+                    updated_at: String::new(),
+                })
+                .collect();
+            p.key = Some(key);
+        }
+        p.user = user.id;
         p.authenticated = true;
-        p.key = None; // Zeroize la clé maître immédiatement après signature/création
         p.expires = Instant::now() + Duration::from_secs(30);
         drop(db_guard);
         drop(guard);
-        crate::commands::session::lock_vault_data(&state).await;
-        let _ = app.emit("autofill-vault-locked", ());
-        let _ = window.close();
+        if let Some(window) = app.get_webview_window(&label) { let _ = window.close(); }
         return Ok(());
     }
 
     if p.card_mode {
         let found_cards = super::card_candidates(db, &key, user.id).await?;
-        check_window(p, &request_id, &window)?;
+        check_label(p, &request_id, &label)?;
         p.card_candidates = found_cards;
+    } else if p.profile_mode {
+        let found_profiles = super::profile_candidates(db, &key, user.id).await?;
+        check_label(p, &request_id, &label)?;
+        p.profile_candidates = found_profiles;
+    } else if p.totp_mode {
+        let found_totp = super::totp_candidates(db, &key, user.id, &target_origin).await?;
+        check_label(p, &request_id, &label)?;
+        p.candidates = found_totp;
     } else {
-        let found = candidates(db, &key, user.id, &target_origin).await?;
-        check_window(p, &request_id, &window)?;
+        let mut found = candidates(db, &key, user.id, &target_origin).await?;
+        if found.is_empty() {
+            found = super::related_candidates(db, &key, user.id, &target_origin).await?;
+        }
+        check_label(p, &request_id, &label)?;
         p.candidates = found;
     }
     p.user = user.id;
@@ -556,6 +391,84 @@ pub async fn autofill_authenticate(
     p.expires = Instant::now() + Duration::from_secs(30);
     drop(db_guard);
     drop(guard);
-    let _ = window.close();
+    if let Some(window) = app.get_webview_window(&label) { let _ = window.close(); }
     Ok(())
+}
+
+// The label is supplied only by the WebviewWindow command boundary. Keeping the
+// state transition separate lets tests exercise real SQLite/key lifetime paths.
+pub(super) async fn commit_save_inner(
+    state: &AppState,
+    request_id: &str,
+    label: &str,
+    selection: &str,
+) -> Result<(), String> {
+    let _life = state.auth_lifecycle.write().await;
+    let vault = selected(state).await?;
+    let mut guard = state.autofill.pending.lock().await;
+    let current = guard.as_ref().ok_or("Demande expirée")?;
+    if current.id == request_id
+        && current.window == label
+        && (Instant::now() >= current.expires || current.vault_id != vault)
+    {
+        guard.take();
+        state.autofill.busy.store(false, Ordering::SeqCst);
+        return Err("Autorisation expirée ou coffre différent".into());
+    }
+    check_label(current, request_id, label)?;
+    if current.vault_id != vault
+        || !current.authenticated
+        || current.key.is_none()
+        || current.save_payload.is_none()
+        || current.saved_done
+    {
+        return Err("Revue native authentifiée requise".into());
+    }
+    let mut pending = guard.take().ok_or("Demande expirée")?;
+    let result = async {
+        let db = state.db.lock().await;
+        let db = db.as_ref().ok_or("Base indisponible")?;
+        let (username, password) = pending.save_payload.as_ref().ok_or("Saisie absente")?;
+        save::commit(
+            db,
+            pending.key.as_ref().ok_or("Clé expirée")?,
+            pending.user,
+            &pending.target.as_ref().ok_or("Site absent")?.origin,
+            username,
+            password,
+            &pending.save_candidates,
+            selection,
+            pending.expires,
+        )
+        .await
+    }
+    .await;
+    pending.key.take();
+    pending.save_payload.take();
+    pending.save_candidates.clear();
+    if result.is_ok() {
+        pending.saved_done = true;
+        pending.expires = Instant::now() + Duration::from_secs(30);
+        *guard = Some(pending);
+    } else {
+        state.autofill.busy.store(false, Ordering::SeqCst);
+    }
+    drop(guard);
+    crate::commands::session::lock_vault_data(state).await;
+    result
+}
+#[tauri::command]
+pub async fn autofill_commit_save(
+    request_id: String,
+    selection: String,
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let result = commit_save_inner(&state, &request_id, window.label(), &selection).await;
+    let _ = app.emit("autofill-vault-locked", ());
+    if result.is_ok() {
+        let _ = window.close();
+    }
+    result
 }

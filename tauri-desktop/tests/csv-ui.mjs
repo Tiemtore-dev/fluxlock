@@ -14,8 +14,8 @@ if (screenshotDir) await mkdir(screenshotDir, { recursive: true })
 const browser = await chromium.launch({ executablePath: process.env.FLUXLOCK_BROWSER, headless: true })
 try {
   for (const fixture of fixtures) {
-    for (const width of [375, 1280]) {
-      const page = await browser.newPage({ viewport: { width, height: 860 }, colorScheme: 'dark', reducedMotion: 'reduce' })
+    for (const [width, scheme] of [[375, 'light'], [1280, 'light'], [375, 'dark'], [1280, 'dark']]) {
+      const page = await browser.newPage({ viewport: { width, height: 860 }, colorScheme: scheme, reducedMotion: 'reduce' })
       const errors = []
       page.on('pageerror', (error) => errors.push(error.message))
       await page.addInitScript(({ fixture, android }) => {
@@ -27,6 +27,11 @@ try {
           transformCallback: () => 1,
           invoke: async (command, args) => {
             switch (command) {
+              case 'init_local_db': return 'ready'
+              case 'list_vaults': return {
+                vaults: [{ id: 'legacy', name: 'Personnel', schema_version: 1, created_at: 'fixture' }],
+                selected_vault_id: 'legacy', unlocked_vault_id: null,
+              }
               case 'has_existing_user': return true
               case 'check_login_delay': return 0
               case 'check_biometric': return { available: false, enrolled: false, requires_password: true }
@@ -37,7 +42,12 @@ try {
                 { id: 1, key_name: 'Clé de test A', key_type: 'encryption', algorithm: 'AES-256-GCM', created_at: '2026-11-19' },
                 { id: 2, key_name: 'Clé de test B', key_type: 'encryption', algorithm: 'AES-256-GCM', created_at: '2026-11-19' },
               ]
-              case 'get_passwords': return imported ? fixture.passwords : []
+              case 'get_passwords': return imported ? fixture.passwords.map((row) => ({ ...row, password: 'synthetic-ciphertext' })) : []
+              case 'decrypt_password': {
+                const row = fixture.passwords.find((row) => row.id === args.id)
+                if (!imported || !row || Object.hasOwn(args, 'encrypted')) throw new Error('Fiche non autorisée')
+                return row.password
+              }
               case 'import_passwords_csv': {
                 const request = args.request
                 if (request.master_password !== ' mot de passe maître fictif ') throw new Error('Le mot de passe maître a été modifié.')
@@ -82,7 +92,11 @@ try {
         await dialog.getByText(fixture.label, { exact: true }).waitFor()
         return dialog
       }
+      const capture = async (name) => {
+        if (screenshotDir && fixture.id === 'brave') await page.screenshot({ path: `${screenshotDir}/csv-${name}-${width}-${scheme}.png`, fullPage: true })
+      }
       const preview = await openImport()
+      await capture('preview')
       for (const password of fixture.passwords) {
         await preview.getByText(password.title, { exact: true }).waitFor()
         await preview.getByText(password.url, { exact: true }).waitFor()
@@ -103,6 +117,7 @@ try {
       }
       await preview.getByRole('button', { name: 'Importer la sélection' }).click()
       await preview.getByText('Import terminé', { exact: true }).waitFor()
+      await capture('result')
       await preview.getByRole('button', { name: 'Fermer', exact: true }).last().click()
       await preview.waitFor({ state: 'hidden' })
 
@@ -122,6 +137,7 @@ try {
         await page.keyboard.press('Escape')
       }
       const repeated = await openImport()
+      await capture('duplicates')
       assert.equal(await repeated.getByRole('radio', { name: 'Ignorer' }).count(), fixture.passwords.length)
       assert.ok(await repeated.getByRole('button', { name: 'Importer la sélection' }).isDisabled())
       assert.deepEqual(await page.evaluate(() => window.__csvCalls), ['preview', 'import', 'preview'])

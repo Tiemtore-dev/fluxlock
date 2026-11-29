@@ -24,6 +24,9 @@ use zeroize::{Zeroize, Zeroizing};
 type HmacSha256 = Hmac<Sha256>;
 type HmacSha512 = Hmac<Sha512>;
 
+const MAX_MIGRATION_INPUT_BYTES: usize = 1024 * 1024;
+const MAX_MIGRATION_ACCOUNTS: usize = 1000;
+
 /// Algorithmes HMAC supportés par RFC 6238.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TotpAlgorithm {
@@ -243,7 +246,7 @@ pub fn base32_encode(data: &[u8]) -> String {
     result
 }
 
-fn percent_decode(input: &str) -> String {
+fn percent_decode(input: &str) -> Result<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -257,15 +260,31 @@ fn percent_decode(input: &str) -> String {
                 i += 3;
                 continue;
             }
-        } else if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-            continue;
+        }
+        if bytes[i] == b'%' {
+            return Err(CryptoError::InvalidData("Échappement URI invalide".into()));
         }
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out)
+        .map_err(|_| CryptoError::InvalidData("Texte URI UTF-8 invalide".into()))
+}
+
+/// RFC 3986: only unreserved bytes may appear literally in a component.
+fn percent_encode(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::new();
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 15) as usize] as char);
+        }
+    }
+    out
 }
 
 impl TotpConfig {
@@ -289,7 +308,7 @@ impl TotpConfig {
                 )));
             }
 
-            let decoded_label = percent_decode(raw_label);
+            let decoded_label = percent_decode(raw_label)?;
             let (mut issuer, account) = if let Some((iss, acc)) = decoded_label.split_once(':') {
                 (
                     Some(iss.trim().to_string()),
@@ -305,14 +324,20 @@ impl TotpConfig {
             let mut algorithm = TotpAlgorithm::Sha1;
             let mut digits: u8 = 6;
             let mut period: u64 = 30;
+            let mut seen = std::collections::HashSet::new();
 
             for pair in query.split('&') {
                 if pair.is_empty() {
                     continue;
                 }
                 let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-                let v_decoded = percent_decode(v);
-                match k.to_ascii_lowercase().as_str() {
+                let v_decoded = Zeroizing::new(percent_decode(v)?);
+                let key = k.to_ascii_lowercase();
+                if matches!(key.as_str(), "secret" | "issuer" | "algorithm" | "digits" | "period")
+                    && !seen.insert(key.clone()) {
+                    return Err(CryptoError::InvalidData("Paramètre TOTP dupliqué".into()));
+                }
+                match key.as_str() {
                     "secret" => {
                         secret = Some(base32_decode(&v_decoded)?);
                     }
@@ -384,10 +409,10 @@ impl TotpConfig {
         let b32 = Zeroizing::new(base32_encode(&self.secret));
         Zeroizing::new(format!(
             "otpauth://totp/{}:{}?secret={}&issuer={}&algorithm={}&digits={}&period={}",
-            issuer.replace(':', " "),
-            account.replace(':', " "),
+            percent_encode(&issuer.replace(':', " ")),
+            percent_encode(&account.replace(':', " ")),
             b32.as_str(),
-            issuer,
+            percent_encode(issuer),
             self.algorithm.as_str(),
             self.digits,
             self.period
@@ -405,6 +430,9 @@ fn read_protobuf_varint(data: &[u8], pos: &mut usize) -> Result<u64> {
     while *pos < data.len() {
         let byte = data[*pos];
         *pos += 1;
+        if shift == 63 && byte > 1 {
+            return Err(CryptoError::InvalidData("Varint Protobuf hors limites".into()));
+        }
         result |= ((byte & 0x7F) as u64) << shift;
         if (byte & 0x80) == 0 {
             return Ok(result);
@@ -418,14 +446,12 @@ fn read_protobuf_varint(data: &[u8], pos: &mut usize) -> Result<u64> {
 }
 
 fn read_protobuf_length_delimited<'a>(data: &'a [u8], pos: &mut usize) -> Result<&'a [u8]> {
-    let len = read_protobuf_varint(data, pos)? as usize;
-    if *pos + len > data.len() {
-        return Err(CryptoError::InvalidData(
-            "Champ Protobuf length-delimited tronqué".into(),
-        ));
-    }
-    let slice = &data[*pos..*pos + len];
-    *pos += len;
+    let len = usize::try_from(read_protobuf_varint(data, pos)?)
+        .map_err(|_| CryptoError::InvalidData("Longueur Protobuf hors limites".into()))?;
+    let end = pos.checked_add(len).filter(|&end| end <= data.len())
+        .ok_or_else(|| CryptoError::InvalidData("Champ Protobuf length-delimited tronqué".into()))?;
+    let slice = &data[*pos..end];
+    *pos = end;
     Ok(slice)
 }
 
@@ -566,6 +592,9 @@ fn parse_otp_parameters_proto(buf: &[u8]) -> Result<Option<TotpConfig>> {
 /// `otpauth-migration://offline?data=<URL_Encoded_Base64_Protobuf>`
 /// Retourne tous les comptes TOTP extraits du lot en mémoire sécurisée (`Zeroizing`).
 pub fn parse_otpauth_migration_uri(uri: &str) -> Result<Vec<TotpConfig>> {
+    if uri.len() > MAX_MIGRATION_INPUT_BYTES {
+        return Err(CryptoError::InvalidData("Lot TOTP trop volumineux (max 1 Mio)".into()));
+    }
     let trimmed = uri.trim();
     let rest = trimmed
         .strip_prefix("otpauth-migration://offline?")
@@ -580,7 +609,7 @@ pub fn parse_otpauth_migration_uri(uri: &str) -> Result<Vec<TotpConfig>> {
     for pair in rest.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         if k.eq_ignore_ascii_case("data") {
-            data_param = Some(percent_decode(v));
+            data_param = Some(percent_decode(v)?);
             break;
         }
     }
@@ -607,6 +636,9 @@ pub fn parse_otpauth_migration_uri(uri: &str) -> Result<Vec<TotpConfig>> {
         if field_number == 1 && wire_type == 2 {
             let sub = read_protobuf_length_delimited(&decoded, &mut pos)?;
             if let Some(cfg) = parse_otp_parameters_proto(sub)? {
+                if configs.len() >= MAX_MIGRATION_ACCOUNTS {
+                    return Err(CryptoError::InvalidData("Lot TOTP trop grand (max 1000 comptes)".into()));
+                }
                 configs.push(cfg);
             }
         } else {
@@ -628,6 +660,9 @@ pub fn parse_otpauth_migration_uri(uri: &str) -> Result<Vec<TotpConfig>> {
 /// - `otpauth://totp/...` (Export multi-lignes 2FAS, Aegis, Raivo, Bitwarden, Proton Pass ou QR standard)
 /// - Une clé secrète Base32 brute (`JBSWY3DPEHPK3PXP`)
 pub fn parse_totp_migration_input(input: &str) -> Result<Vec<TotpConfig>> {
+    if input.len() > MAX_MIGRATION_INPUT_BYTES {
+        return Err(CryptoError::InvalidData("Lot TOTP trop volumineux (max 1 Mio)".into()));
+    }
     let mut results = Vec::new();
     for line in input.lines() {
         let trimmed = line.trim();
@@ -639,6 +674,9 @@ pub fn parse_totp_migration_input(input: &str) -> Result<Vec<TotpConfig>> {
             results.append(&mut batch);
         } else {
             results.push(TotpConfig::parse(trimmed)?);
+        }
+        if results.len() > MAX_MIGRATION_ACCOUNTS {
+            return Err(CryptoError::InvalidData("Lot TOTP trop grand (max 1000 comptes)".into()));
         }
     }
     if results.is_empty() {
@@ -663,7 +701,20 @@ pub fn decode_qr_image_bytes(image_bytes: &[u8]) -> Result<Zeroizing<String>> {
         ));
     }
 
-    let dyn_img = image::load_from_memory(image_bytes).map_err(|e| {
+    let make_reader = || image::ImageReader::new(std::io::Cursor::new(image_bytes))
+        .with_guessed_format().map_err(|_| CryptoError::InvalidData("Format d'image QR invalide".into()));
+    let (width, height) = make_reader()?.into_dimensions()
+        .map_err(|_| CryptoError::InvalidData("Dimensions d'image QR illisibles".into()))?;
+    if width > 4096 || height > 4096 || u64::from(width) * u64::from(height) > 4 * 1024 * 1024 {
+        return Err(CryptoError::InvalidData("Limite de dimensions QR : 4096 px par côté et 4 mégapixels".into()));
+    }
+    let mut reader = make_reader()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let dyn_img = reader.decode().map_err(|e| {
         CryptoError::InvalidData(format!(
             "Format d'image non reconnu (PNG, JPEG, WebP, BMP supportés): {}",
             e
@@ -689,6 +740,9 @@ pub fn decode_qr_image_bytes(image_bytes: &[u8]) -> Result<Zeroizing<String>> {
                     payloads.push('\n');
                 }
                 payloads.push_str(content.trim());
+                if payloads.len() > MAX_MIGRATION_INPUT_BYTES {
+                    return Err(CryptoError::InvalidData("Contenu QR trop volumineux (max 1 Mio)".into()));
+                }
             }
         }
     }
@@ -866,7 +920,7 @@ pub fn extract_card_last4(pan: &str) -> String {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// IETF SD-JWT (Selective Disclosure for JWTs) — EUDI Wallet / eIDAS 2.0 Ready
+// SD-JWT déclaratif local (aucune certification d'identité par une autorité)
 // ═══════════════════════════════════════════════════════════════════════════
 
 /// Claim divulguable sélectivement (`[salt, claim_name, claim_value]`).
@@ -876,7 +930,7 @@ pub struct SdJwtClaim {
     pub value: String,
 }
 
-/// Jeton SD-JWT émis avec ses disclosures sélectives et la clé publique du détenteur.
+/// Jeton SD-JWT autoémis et clé publique de son émetteur éphémère local.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IssuedSdJwt {
     /// Format compact `<issuer_jwt>~<disclosure_1>~...~<disclosure_n>~`
@@ -887,10 +941,9 @@ pub struct IssuedSdJwt {
     pub sd_digests: Vec<String>,
 }
 
-/// Émet un justificatif d'identité au format IETF SD-JWT (`draft-ietf-oauth-selective-disclosure-jwt`)
-/// signé avec Ed25519. Chaque attribut d'identité est salé avec 128 bits d'entropie CSPRNG
-/// et haché avec SHA-256 (`_sd_alg: "sha-256"`), permettant au citoyen de ne révéler
-/// que les attributs strictement nécessaires.
+/// Émet un jeton déclaratif local signé avec une clé Ed25519 éphémère.
+/// Les disclosures sont salées avec 128 bits CSPRNG et hachées avec SHA-256.
+/// Ce format ne certifie ni l'exactitude des attributs ni l'identité de l'émetteur.
 pub fn issue_sd_jwt(
     doc_type: &str,
     subject_id: &str,
@@ -921,11 +974,11 @@ pub fn issue_sd_jwt(
 
     let header = serde_json::json!({
         "alg": "EdDSA",
-        "typ": "vc+sd-jwt",
+        "typ": "fluxlock-self-declared+sd-jwt",
         "kid": &pub_b64,
     });
     let payload = serde_json::json!({
-        "iss": "urn:fluxlock:self-sovereign-vault",
+        "iss": "urn:fluxlock:self-declared",
         "sub": subject_id,
         "vct": doc_type,
         "iat": issued_at_unix,
@@ -1036,6 +1089,49 @@ pub fn verify_sd_jwt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn otpauth_roundtrip_preserves_reserved_labels_without_parameter_injection() {
+        let mut config = TotpConfig::parse("JBSWY3DPEHPK3PXP").unwrap();
+        config.issuer = Some("Service &period=1 #é?".into());
+        config.account = Some("alice+test@example.org / 🔐".into());
+        config.algorithm = TotpAlgorithm::Sha256;
+        config.digits = 8;
+        config.period = 60;
+        let uri = config.to_otpauth_uri("fallback");
+        let parsed = TotpConfig::parse(&uri).unwrap();
+        assert_eq!(parsed.period, 60);
+        assert_eq!(parsed.digits, 8);
+        assert_eq!(parsed.algorithm, TotpAlgorithm::Sha256);
+        assert_eq!(parsed.issuer, config.issuer);
+        assert_eq!(parsed.account, config.account);
+        assert_eq!(parsed.secret.as_slice(), config.secret.as_slice());
+        assert!(!uri.contains(' '));
+        assert!(!uri.contains('#'));
+    }
+
+    #[test]
+    fn hostile_protobuf_length_returns_an_error_without_panicking() {
+        let mut payload = vec![0x0a];
+        payload.extend_from_slice(&[0xff; 9]);
+        payload.push(0x01); // u64::MAX, cannot be a field length here.
+        let uri = format!("otpauth-migration://offline?data={}", STANDARD.encode(payload));
+        assert!(parse_otpauth_migration_uri(&uri).is_err());
+    }
+
+    #[test]
+    fn duplicate_totp_parameters_are_rejected_without_exposing_the_secret() {
+        let uri = "otpauth://totp/test?secret=JBSWY3DPEHPK3PXP&secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        assert!(TotpConfig::parse(uri).is_err());
+    }
+
+    #[test]
+    fn qr_dimensions_are_rejected_before_image_analysis() {
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_luma8(4097, 1).write_to(&mut encoded, image::ImageFormat::Bmp).unwrap();
+        let error = decode_qr_image_bytes(encoded.get_ref()).unwrap_err().to_string();
+        assert!(error.contains("dimensions"), "{error}");
+    }
 
     /// Vecteurs officiels RFC 6238 Appendix B :
     /// Secret ASCII = "12345678901234567890" (Base32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")

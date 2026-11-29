@@ -12,10 +12,10 @@ const vaultLinks = [
   { label: 'Fichiers', to: '/files', icon: Files },
   { label: 'Notes', to: '/notes', icon: FileText },
   { label: 'Clés cryptographiques', to: '/keys', icon: Fingerprint },
-  { label: 'Codes 2FA (TOTP)', to: '/totp', icon: Clock },
+  { label: 'Codes 2FA', to: '/totp', icon: Clock },
   { label: 'Cartes bancaires', to: '/cards', icon: CreditCard },
   { label: 'Documents d’identité', to: '/identities', icon: UserCheck },
-  { label: 'Passkeys WebAuthn', to: '/passkeys', icon: ShieldCheck },
+  { label: 'Passkeys', to: '/passkeys', icon: ShieldCheck },
 ]
 
 const settingsLinks = [
@@ -46,7 +46,7 @@ export function Sidebar() {
         ))}
       </div>
       <div className="vault-nav-group">
-        <p>Appareils et protection</p>
+        <p>Organiser et protéger</p>
         {settingsLinks.map(({ icon: Icon, label, to }) => (
           <NavLink key={to} to={to} end className="vault-nav-item" onClick={closeDrawer}>
             <Icon size={19} aria-hidden="true" />{label}

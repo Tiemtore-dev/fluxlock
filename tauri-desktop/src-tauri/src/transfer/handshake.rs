@@ -11,7 +11,7 @@
 //! INVARIANT : Les clés éphémères sont zéroïsées IMMÉDIATEMENT après usage.
 
 use spake2::{Ed25519Group, Identity, Password, Spake2};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 use rand::RngCore;
 use secure_vault_crypto::crypto::kem;
 
@@ -88,10 +88,7 @@ impl Drop for HandshakeInitiator {
     fn drop(&mut self) {
         self.spake_msg.zeroize();
         // Zéroïser le code wormhole (paraphrase secrète)
-        // SAFETY: String est un Vec<u8> en interne — ok pour zeroize
-        unsafe {
-            self.wormhole_code.as_bytes_mut().zeroize();
-        }
+        self.wormhole_code.zeroize();
     }
 }
 
@@ -126,8 +123,8 @@ impl HandshakeInitiator {
         let state = self.spake_state.take()
             .ok_or_else(|| "SPAKE2 state already consumed".to_string())?;
 
-        let spake_secret = state.finish(peer_spake_msg)
-            .map_err(|e| format!("SPAKE2 finish failed: {:?}", e))?;
+        let spake_secret = Zeroizing::new(state.finish(peer_spake_msg)
+            .map_err(|e| format!("SPAKE2 finish failed: {:?}", e))?);
 
         // Générer paire ML-KEM-768
         let (keypair_ek, keypair_dk) = kem::generate_recipient_keypair()
@@ -240,8 +237,8 @@ impl HandshakeResponder {
         let state = self.spake_state.take()
             .ok_or_else(|| "SPAKE2 state already consumed".to_string())?;
 
-        let mut spake_secret = state.finish(peer_spake_msg)
-            .map_err(|e| format!("SPAKE2 finish failed: {:?}", e))?;
+        let mut spake_secret = Zeroizing::new(state.finish(peer_spake_msg)
+            .map_err(|e| format!("SPAKE2 finish failed: {:?}", e))?);
 
         // Encapsuler avec ML-KEM-768 en utilisant la clé publique reçue
         let (kem_shared, ct_bytes) = {

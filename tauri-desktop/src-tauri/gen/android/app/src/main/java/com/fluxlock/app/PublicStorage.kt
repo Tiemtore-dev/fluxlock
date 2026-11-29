@@ -39,11 +39,10 @@ class PublicStorage(private val activity: FragmentActivity) {
     fun saveFile(sourcePath: String, fileName: String, mimeType: String): String {
         return try {
             val src = File(sourcePath).canonicalFile
-            val exports = File(activity.cacheDir, "exports").canonicalFile
-            val backups = File(activity.applicationInfo.dataDir, "SecureVault/backups").canonicalFile
+            val exports = File(activity.cacheDir.canonicalFile, "exports")
             val temporaryExport = src.parentFile == exports &&
                 Regex("[0-9a-f-]{36}").matches(src.name)
-            val allowedBackup = src.parentFile == backups && src.extension == "svbackup"
+            val allowedBackup = BackupPaths.allows(src, File(activity.applicationInfo.dataDir))
             if ((!temporaryExport && !allowedBackup) || !src.isFile) {
                 return "error:Fichier source non autorisé"
             }

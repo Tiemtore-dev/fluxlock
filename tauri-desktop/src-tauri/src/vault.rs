@@ -238,8 +238,59 @@ pub(crate) async fn initialize(state: &AppState, root: &Path) -> Result<(), Stri
     Ok(())
 }
 
+/// Read-only resolution for the CLI's local TLS trust anchor. No instance lock,
+/// schema migration, key publication, or path supplied by a remote process.
+pub(crate) fn ipc_vault_directory(root: &Path, desired: Option<&str>) -> Result<PathBuf, String> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    crate::backup_stream::open_source(&root.join("vaults.json"))?
+        .take(256 * 1024 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| "Catalogue CLI illisible")?;
+    if raw.len() > 256 * 1024 {
+        return Err("Catalogue CLI trop volumineux".into());
+    }
+    let data: CatalogData = serde_json::from_slice(&raw).map_err(|_| "Catalogue CLI invalide")?;
+    if data.version != CATALOG_VERSION || data.vaults.len() > MAX_VAULTS {
+        return Err("Catalogue CLI incompatible".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    for vault in &data.vaults {
+        if !valid_id(&vault.id) || vault.schema_version != 1 || !ids.insert(&vault.id) {
+            return Err("Identité de coffre CLI invalide".into());
+        }
+        validated_name(&vault.name)?;
+    }
+    let id = desired
+        .or(data.selected_vault_id.as_deref())
+        .ok_or("Aucun coffre sélectionné")?;
+    if !ids.contains(&id.to_string()) {
+        return Err("Coffre CLI absent".into());
+    }
+    let directory = if id == LEGACY_VAULT_ID {
+        root.to_owned()
+    } else {
+        root.join("vaults").join(id)
+    };
+    for path in [
+        root.to_owned(),
+        directory.parent().ok_or("Chemin CLI invalide")?.to_owned(),
+        directory.clone(),
+    ] {
+        let meta = fs::symlink_metadata(path).map_err(|_| "Stockage CLI inaccessible")?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err("Stockage CLI redirigé refusé".into());
+        }
+    }
+    Ok(directory)
+}
+
 pub(crate) async fn require_locked(state: &AppState) -> Result<(), String> {
-    if state.autofill.busy.load(std::sync::atomic::Ordering::SeqCst) {
+    if state
+        .autofill
+        .busy
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
         return Err("Une authentification navigateur est en cours".into());
     }
     if state.vault_session.lock().await.is_some()
@@ -283,7 +334,30 @@ pub(crate) async fn access<'a>(
     context: &VaultContext,
 ) -> Result<RwLockReadGuard<'a, ()>, String> {
     let guard = state.auth_lifecycle.read().await;
-    if state.autofill.busy.load(std::sync::atomic::Ordering::SeqCst) {
+    if state
+        .autofill
+        .busy
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err("Une authentification navigateur est en cours".into());
+    }
+    check_context(state, context, true).await?;
+    crate::validate_session(state).await?;
+    Ok(guard)
+}
+
+/// Move this lease into a blocking worker so cancellation cannot let a lock
+/// complete while that worker still holds a key or a plaintext staging file.
+pub(crate) async fn access_owned(
+    state: &AppState,
+    context: &VaultContext,
+) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, String> {
+    let guard = state.auth_lifecycle.clone().read_owned().await;
+    if state
+        .autofill
+        .busy
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
         return Err("Une authentification navigateur est en cours".into());
     }
     check_context(state, context, true).await?;
@@ -361,6 +435,12 @@ pub struct VaultOverview {
     pub vaults: Vec<VaultDescriptor>,
     pub selected_vault_id: Option<String>,
     pub unlocked_vault_id: Option<String>,
+}
+
+pub(crate) async fn catalog_descriptors(state: &AppState) -> Result<serde_json::Value, String> {
+    let catalogue = state.vault_catalog.lock().await;
+    let catalogue = catalogue.as_ref().ok_or("Coffres non initialisés")?;
+    serde_json::to_value(&catalogue.data.vaults).map_err(|_| "Catalogue illisible".into())
 }
 
 #[tauri::command]

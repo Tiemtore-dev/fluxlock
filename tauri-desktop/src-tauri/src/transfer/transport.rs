@@ -74,6 +74,7 @@ impl TransportListener {
             let (tcp_stream, peer_addr) = self.listener.accept().await
                 .map_err(|e| format!("Accept: {}", e))?;
 
+            tcp_stream.set_nodelay(true).map_err(|e|format!("Configuration TCP : {e}"))?;
             // TCP → TLS upgrade
             match tokio::time::timeout(CONNECT_TIMEOUT, self.tls_acceptor.accept(tcp_stream)).await {
                 Ok(Ok(tls_stream)) => {
@@ -166,6 +167,7 @@ pub async fn connect_to_peer(peer: &DiscoveredPeer) -> Result<TransportConnectio
         .map_err(|_| "Délai de connexion TCP dépassé".to_string())?
         .map_err(|error| format!("Connexion TCP au pair : {error}"))?;
 
+    tcp_stream.set_nodelay(true).map_err(|e|format!("Configuration TCP : {e}"))?;
     let tls_connector = create_client_tls_connector()?;
     let server_name = rustls::pki_types::ServerName::try_from("fluxlock.local")
         .map_err(|error| format!("Nom du pair TLS : {error}"))?;

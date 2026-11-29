@@ -9,10 +9,19 @@ const FIELD_MAX_LENGTHS: Record<string, number> = {
   title: 256,
   username: 256,
   password: 4096,
-  url: 2048,
+  url: 4096,
   notes: 10000,
   category: 128,
   email: 320,
+  given_name: 256,
+  family_name: 256,
+  organization: 256,
+  phone: 64,
+  street_address: 1024,
+  postal_code: 32,
+  city: 256,
+  region: 256,
+  country: 128,
   filename: 256,
   key_name: 256,
 }
@@ -64,6 +73,7 @@ export interface TotpOutput {
   code: string
   period: number
   remaining_seconds: number
+  valid_until_unix: number
   digits: number
   algorithm: string
   issuer?: string
@@ -78,6 +88,7 @@ export interface TotpLiveItem {
   code: string
   period: number
   remaining_seconds: number
+  valid_until_unix: number
   digits: number
   algorithm: string
 }
@@ -152,6 +163,38 @@ export interface IdentityDocumentPayload {
   notes?: string
 }
 
+export interface AutofillProfile {
+  id: number
+  user_id: number
+  title: string
+  given_name?: string
+  family_name?: string
+  organization?: string
+  email?: string
+  phone?: string
+  street_address?: string
+  postal_code?: string
+  city?: string
+  region?: string
+  country?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface AutofillProfilePayload {
+  title: string
+  given_name?: string
+  family_name?: string
+  organization?: string
+  email?: string
+  phone?: string
+  street_address?: string
+  postal_code?: string
+  city?: string
+  region?: string
+  country?: string
+}
+
 export interface IssuedSdJwt {
   compact_sd_jwt: string
   issuer_public_key_b64url: string
@@ -159,6 +202,7 @@ export interface IssuedSdJwt {
 }
 
 export interface PasskeyEntry {
+  legacy_binding?: boolean
   id: number
   user_id: number
   credential_id: string
@@ -174,28 +218,13 @@ export interface PasskeyEntry {
   last_used_at?: string
 }
 
-export interface CreatedPasskey {
-  credential_id_b64url: string
-  rp_id: string
-  rp_name: string
-  user_handle_b64url: string
-  user_name: string
-  user_display_name: string
-  cose_algorithm: number
-  public_key_b64url: string
-  cose_public_key_b64url: string
-  authenticator_data_b64url: string
-  client_data_json_b64url: string
-}
-
-export interface PasskeyAssertion {
-  credential_id_b64url: string
-  rp_id: string
-  authenticator_data_b64url: string
-  client_data_json_b64url: string
-  signature_b64url: string
-  user_handle_b64url?: string
-  new_sign_count: number
+export interface WebAuthnCredentialJSON {
+  id: string
+  rawId: string
+  type: 'public-key'
+  authenticatorAttachment: 'platform'
+  response: Record<string, unknown>
+  clientExtensionResults: Record<string, unknown>
 }
 
 export interface VaultSyncStatus {
@@ -207,6 +236,7 @@ export interface VaultSyncStatus {
 }
 
 export interface SecureFile {
+  legacy_binding?: boolean
   id: number
   user_id: number
   filename: string
@@ -377,8 +407,8 @@ export const passwords = {
 
   delete: (id: number) => invoke<boolean>('delete_password', { id }),
 
-  decrypt: (encrypted: string) =>
-    invoke<string>('decrypt_password', { encrypted }),
+  decrypt: (id: number) =>
+    invoke<string>('decrypt_password', { id }),
 
   generateTotp: (id: number) =>
     invoke<TotpOutput>('generate_password_totp', { id }),
@@ -410,7 +440,7 @@ export const paymentCards = {
     invoke<boolean>('delete_payment_card', { id }),
 }
 
-/* ─── Identity Documents & IETF SD-JWT (EUDI Wallet / eIDAS 2.0) ─── */
+/* ─── Documents saisis par le propriétaire et attestations SD-JWT déclaratives ─── */
 
 export const identityDocuments = {
   list: () => invoke<IdentityDocument[]>('get_identity_documents'),
@@ -424,20 +454,26 @@ export const identityDocuments = {
     invoke<boolean>('delete_identity_document', { id }),
 }
 
+/* ─── Profils d’adresses et coordonnées pour remplissage web chiffré ─── */
+
+export const autofillProfiles = {
+  list: () => invoke<AutofillProfile[]>('get_autofill_profiles'),
+  create: (request: AutofillProfilePayload) =>
+    invoke<number>('create_autofill_profile', { request: clean(request) }),
+  update: (request: AutofillProfilePayload & { id: number }) =>
+    invoke<boolean>('update_autofill_profile', { request: clean(request) }),
+  delete: (id: number) =>
+    invoke<boolean>('delete_autofill_profile', { id }),
+}
+
 /* ─── Passkeys (W3C WebAuthn Level 3 Software Authenticator) ─── */
 
 export const passkeys = {
   list: () => invoke<PasskeyEntry[]>('get_passkeys_list'),
-  create: (request: {
-    rp_id: string
-    rp_name: string
-    user_name: string
-    user_display_name: string
-    challenge_b64url?: string
-    origin?: string
-  }) => invoke<CreatedPasskey>('create_passkey_entry', { request }),
-  authenticate: (request: { id: number; challenge_b64url: string; origin?: string }) =>
-    invoke<PasskeyAssertion>('authenticate_passkey_entry', { request }),
+  create: (request: { options_json: string; origin: string; password: string }) =>
+    invoke<WebAuthnCredentialJSON>('create_passkey_entry', { request }),
+  authenticate: (request: { id: number; options_json: string; origin: string; password: string }) =>
+    invoke<WebAuthnCredentialJSON>('authenticate_passkey_entry', { request }),
   delete: (id: number) =>
     invoke<boolean>('delete_passkey_entry', { id }),
 }
@@ -572,9 +608,9 @@ export const files = {
   create: (filename: string, fileData: string) =>
     invoke<number>('create_secure_file', { filename, fileData }),
 
-  createFromPath: (filePath: string) => {
+  createFromPath: (filePath: string, filename?: string) => {
     console.log('[vault] create_secure_file_from_path →', filePath)
-    return invoke<number>('create_secure_file_from_path', { filePath }).catch((e) => {
+    return invoke<number>('create_secure_file_from_path', { filePath, filename }).catch((e) => {
       console.error('[vault] create_secure_file_from_path failed:', e)
       throw e
     })
@@ -605,6 +641,44 @@ export const keys = {
   decrypt: (id: number) => invoke<string>('decrypt_key', { id }),
 
   delete: (id: number) => invoke<boolean>('delete_secure_key', { id }),
+}
+
+export interface SshConfiguration {
+  ids: number[]; ttl: number; max_signatures: number; without_confirmation: boolean; ssh: boolean; git: boolean
+}
+export interface SshStatus {
+  enabled: boolean; running: boolean; endpoint: string | null; error: string | null; forwarding: boolean
+  keys: { id: number; name: string; fingerprint: string; public_key: string; expires_in_seconds: number; remaining_signatures: number; confirmation_required: boolean; ssh: boolean; git: boolean }[]
+  requests: { id: string; key_id: number; key_name: string; fingerprint: string; bytes: number; sha256: string; expires_in_seconds: number; purpose: { type: 'git'; hash: string } | { type: 'ssh'; username: string; host_fingerprint: string } }[]
+}
+export type SshChange = { op: 'enable'; configuration: SshConfiguration } | { op: 'stop' } | { op: 'revoke'; id: number } | { op: 'decide'; id: string; allow: boolean }
+  | { op: 'git_configure'; id: number; options: { repository: string; git: string; ssh_keygen: string; principal: string; valid_days: number } }
+  | { op: 'git_policy'; repository: string; revoke: boolean; git: string }
+export const sshAgent = {
+  status: () => invoke<SshStatus>('ssh_agent_status'),
+  change: (change: SshChange, password?: string) => invoke<SshStatus>('ssh_agent_change', { change, password }),
+}
+
+export interface CliServiceStatus {
+  enabled: boolean
+  running: boolean
+  endpoint: string | null
+  error: string | null
+  bundled_available: boolean
+  bundled_path: string | null
+  install_path: string | null
+  command_installed: boolean
+  install_matches_bundle: boolean
+  in_path: boolean
+  path_hint: string | null
+}
+export type CliServiceChange =
+  | { op: 'set_enabled'; enabled: boolean }
+  | { op: 'install_command'; replace?: boolean }
+  | { op: 'uninstall_command' }
+export const cliService = {
+  status: () => invoke<CliServiceStatus>('cli_service_status'),
+  change: (change: CliServiceChange) => invoke<CliServiceStatus>('cli_service_change', { change }),
 }
 
 /* ─── Security ─── */
@@ -824,4 +898,28 @@ export const vaults = {
   create: (request: { name: string; username: string; email: string; password: string }) =>
     invoke<{ vault: VaultDescriptor; auth: AuthResponse }>('create_vault', { request }),
   rename: (name: string) => invoke<VaultDescriptor>('rename_vault', { name }),
+}
+
+export interface ContentSyncStatus {
+  space: string
+  peers: { key: string; last_success: string | null; last_error: string | null; remote_pending: number; remote_conflicts: number }[]
+  versions: number
+  unprepared: number
+  pending: number
+  conflicts: number
+  receiving: number
+}
+export interface ContentConflict {
+  object: string
+  table: string
+  reason: string
+  versions: { id: string; deleted: boolean; signer: string; created_at: string; current: boolean }[]
+}
+export const contentSync = {
+  status: () => invoke<ContentSyncStatus>('content_sync_status'),
+  configurePeer: (peer: string, enabled: boolean, group?: string) =>
+    invoke<void>('configure_content_peer', { peer, enabled, group: group || null }),
+  conflicts: (after?: string) => invoke<ContentConflict[]>('get_sync_conflicts', { after: after || null }),
+  version: (id: string, reveal = false) => invoke<Record<string, unknown> | null>('get_sync_version', { id, reveal }),
+  resolve: (object: string, chosen: string) => invoke<void>('resolve_sync_conflict', { object, chosen }),
 }

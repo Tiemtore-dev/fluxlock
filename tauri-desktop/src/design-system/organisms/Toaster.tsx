@@ -63,7 +63,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           return (
             <div
               key={t.id}
-              className="toast-item animate-slide-up"
+              className="toast-item"
+              role={t.variant === 'error' ? 'alert' : 'status'}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -72,7 +73,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 background: 'var(--bg-elevated)',
                 border: `1px solid ${color.border}`,
                 borderRadius: 'var(--radius-lg)',
-                boxShadow: 'var(--shadow-lg)',
+                boxShadow: 'none',
                 minWidth: 280,
                 maxWidth: 420,
                 pointerEvents: 'auto',
@@ -89,6 +90,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               </span>
               <button
                 type="button"
+                aria-label="Fermer la notification"
                 onClick={() => dismiss(t.id)}
                 style={{
                   background: 'none',

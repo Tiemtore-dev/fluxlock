@@ -337,22 +337,24 @@ pub async fn get_vault_sync_status(
 
     let db_guard = state.db.lock().await;
     let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
-    let rows = db
-        .get_sync_ops_since(user_id, None)
-        .await
-        .map_err(|e| format!("Erreur lecture OpLog CRDT: {}", e))?;
-    let latest_hlc = db
-        .get_latest_sync_hlc(user_id)
-        .await
-        .map_err(|e| format!("Erreur lecture curseur HLC: {}", e))?;
-
-    let ops: Vec<SignedVaultOp> = rows.into_iter().map(SignedVaultOp::from).collect();
-    let merkle_root_blake3 = compute_oplog_merkle_root(&ops);
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM sync_oplog WHERE user_id=? AND wire_version>0").bind(user_id).fetch_one(&db.pool).await.map_err(crate::sync_journal::sql)?;
+    let latest_hlc = db.get_latest_sync_hlc(user_id).await.map_err(crate::sync_journal::sql)?;
+    // Every causal head contributes, including every conflicting branch. Page the
+    // complete set; the old 512-row LWW diagnostic concealed real divergence.
+    let mut leaves:Vec<Vec<u8>>=Vec::new();let mut after=String::new();
+    loop{
+      let heads:Vec<(String,String)>=sqlx::query_as("SELECT h.op_id,h.entity_uuid FROM sync_heads h JOIN sync_entities e ON e.entity_uuid=h.entity_uuid WHERE e.user_id=? AND h.op_id>? ORDER BY h.op_id LIMIT 256").bind(user_id).bind(&after).fetch_all(&db.pool).await.map_err(crate::sync_journal::sql)?;
+      if heads.is_empty(){break;}
+      for(id,object)in heads{leaves.push(secure_vault_crypto::blake3_hash(format!("fluxlock/content-head/1/{object}/{id}").as_bytes()));after=id;}
+    }
+    let merkle_root_blake3=if leaves.is_empty(){"0".repeat(64)}else{
+      while leaves.len()>1{leaves=leaves.chunks(2).map(|p|{let mut bytes=[0;64];bytes[..32].copy_from_slice(&p[0]);bytes[32..].copy_from_slice(p.get(1).unwrap_or(&p[0]));secure_vault_crypto::blake3_hash(&bytes)}).collect();}hex::encode(&leaves[0])
+    };
 
     Ok(VaultSyncStatus {
         sync_enabled,
         paired_devices_count,
-        oplog_entries_count: ops.len(),
+        oplog_entries_count: usize::try_from(count).map_err(|_|"Journal trop volumineux")?,
         latest_hlc,
         merkle_root_blake3,
     })

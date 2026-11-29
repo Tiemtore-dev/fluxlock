@@ -5,6 +5,7 @@ Without --github this is read-only and does not contact a remote or create tags.
 The reusable release workflow is called only after main's application/browser CI.
 """
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,23 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def require_versioned_signature(path, version):
+    """Check the signer's public format/version before publishing.
+
+    This is a pipeline compatibility guard, not cryptographic verification.
+    The native updater verifies both minisign signatures before trusting it.
+    """
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024:
+        raise ValueError('An ordinary bounded update signature is required')
+    decoded = base64.b64decode(path.read_text(encoding='utf-8').strip(), validate=True).decode('utf-8')
+    lines = decoded.splitlines()
+    if len(lines) != 4 or not lines[2].startswith('trusted comment:'):
+        raise ValueError('Unexpected minisign signature format')
+    versions = [field[len('version:'):] for field in lines[2].split('\t') if field.startswith('version:')]
+    if versions != [version]:
+        raise ValueError('Update signature must carry exactly the release version')
 
 
 def metadata(root):
@@ -53,9 +71,16 @@ def git(*args, check=True):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--github', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--github', action='store_true')
+    mode.add_argument('--check-signature', type=Path)
     args = parser.parse_args()
     info = metadata(ROOT)
+    if args.check_signature:
+        require_versioned_signature(args.check_signature, info['version'])
+        print(json.dumps({'version': info['version'], 'signature': args.check_signature.name,
+                          'scope': 'signed-comment format only; native updater verifies cryptography'}))
+        return
     if not args.github:
         print(json.dumps(info))
         return

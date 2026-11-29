@@ -1,4 +1,6 @@
 # Add project specific ProGuard rules here.
+-keep class com.fluxlock.app.autofill.NativeVault { *; }
+-keep class com.fluxlock.app.autofill.AutofillSettingsBridge { *; }
 # You can control the set of applied configuration files using the
 # proguardFiles setting in build.gradle.
 #

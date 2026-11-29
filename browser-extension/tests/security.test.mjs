@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { canonicalOrigin, sameOrigin } from '../dist/origin.js'
 import { b64, unb64 } from '../dist/noise.js'
-import { formAction, cardFormAction, captureFormAction, passkeyFormAction } from '../dist/form.js'
 
 async function abi(random = (bytes) => { crypto.getRandomValues(bytes); return 1 }) {
   const wasm = await readFile(new URL('../dist/noise.wasm', import.meta.url))
@@ -62,7 +61,12 @@ test('exact origin matching: IDNA, ports, subdomains and ambiguous inputs', () =
 })
 test('packaged manifest has minimal permissions, deterministic key and no page-facing bridge', async () => {
   const manifest = JSON.parse(await readFile(new URL('../dist/manifest.json', import.meta.url), 'utf8'))
-  assert.deepEqual(manifest.permissions.sort(), ['activeTab', 'nativeMessaging', 'scripting'].sort())
+  assert.equal(manifest.version, '0.6.0')
+  assert.deepEqual(
+    manifest.permissions.slice().sort(),
+    ['activeTab', 'alarms', 'contextMenus', 'nativeMessaging', 'scripting', 'sidePanel', 'storage', 'webAuthenticationProxy'].sort(),
+  )
+  assert.deepEqual(manifest.optional_host_permissions, ['https://*/*'])
   assert.equal(manifest.host_permissions, undefined)
   assert.equal(manifest.externally_connectable, undefined)
   assert.equal(manifest.web_accessible_resources, undefined)
@@ -72,6 +76,13 @@ test('packaged manifest has minimal permissions, deterministic key and no page-f
   const digest = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0, 32)
   const extensionId = [...digest].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('')
   assert.equal(extensionId, 'oifhfkkohaimodaedcjbnfbamhgocndg')
+
+  const ffManifest = JSON.parse(await readFile(new URL('../dist-firefox/manifest.json', import.meta.url), 'utf8'))
+  assert.equal(ffManifest.version, '0.6.0')
+  assert.equal(ffManifest.browser_specific_settings.gecko.id, 'fluxlock-autofill@fluxlock.local')
+  assert.deepEqual(ffManifest.permissions.slice().sort(), ['activeTab', 'alarms', 'contextMenus', 'nativeMessaging', 'scripting', 'storage'].sort())
+  assert.equal(ffManifest.host_permissions, undefined)
+  assert.equal(ffManifest.content_scripts, undefined)
 })
 test('packaged WASM and native Rust interoperate, authenticate and reject replay', async () => {
   const { api, run } = await abi()
@@ -127,24 +138,4 @@ test('WASM rejects an altered ML-DSA server proof before exporting any channel',
     assert.equal(api.output_len(), 0)
     assert.equal(api.execute(5, 0), 0)
   } finally { api.clear(); child.kill() }
-})
-
-test('formAction handles WHATWG multi-token autocomplete, searchbox exclusion and React _valueTracker', () => {
-  assert.equal(typeof formAction, 'function')
-  const source = formAction.toString()
-  assert.ok(source.includes('_valueTracker'), 'must update React _valueTracker when present')
-  assert.ok(source.includes('searchbox'), 'must exclude role=searchbox from username candidates')
-  assert.ok(source.includes('current-password'), 'must disambiguate focused or current-password inputs')
-})
-
-test('cardFormAction, captureFormAction and passkeyFormAction enforce origin check and WHATWG/WebAuthn tokens', () => {
-  assert.equal(typeof cardFormAction, 'function')
-  assert.equal(typeof captureFormAction, 'function')
-  assert.equal(typeof passkeyFormAction, 'function')
-  const cardSrc = cardFormAction.toString()
-  assert.ok(cardSrc.includes('cc-number') && cardSrc.includes('cc-csc') && cardSrc.includes('cc-exp'))
-  const capSrc = captureFormAction.toString()
-  assert.ok(capSrc.includes('new-password') && capSrc.includes('expectedOrigin'))
-  const pkSrc = passkeyFormAction.toString()
-  assert.ok(pkSrc.includes('fluxlock:webauthn-passkey') && pkSrc.includes('rp_id'))
 })

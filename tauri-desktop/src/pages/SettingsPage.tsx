@@ -1,5 +1,6 @@
 import { vaultSettingKey } from '../lib/vault-context'
 import BrowserSettings from './BrowserSettings'
+import DeveloperSettings from './DeveloperSettings'
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -13,6 +14,7 @@ import { tauriAPI } from '../lib/tauri-api'
 import { useAuthStore } from '../stores/authStore'
 import { hasAndroidKeystore, androidBiometricAvailable, androidKeystoreDelete, androidHasStoredKey } from '../lib/android-biometric'
 import { biometricAccount, enrollBiometrics } from '../lib/biometric-enrollment'
+import { applyAppearance, savedAppearance, type Appearance } from '../lib/appearance'
 
 export default function SettingsPage() {
   const { toast } = useToast()
@@ -25,7 +27,7 @@ export default function SettingsPage() {
     onSuccess: (vault) => { setSelectedVault(vault); toast('Nom du coffre enregistré', 'success') },
   })
   const username = useAuthStore((state) => state.user?.username)
-  const [dark, setDark] = useState(document.documentElement.classList.contains('dark'))
+  const [appearance, setAppearance] = useState<Appearance>(savedAppearance)
   const [color, setColor] = useState(localStorage.getItem('color-theme') || 'default')
   const [autoLock, setAutoLock] = useState(sessionStorage.getItem(vaultSettingKey('autoLock')) !== 'false')
   const [minutes, setMinutes] = useState(sessionStorage.getItem(vaultSettingKey('lockTimeout')) || '15')
@@ -89,10 +91,10 @@ export default function SettingsPage() {
     onSuccess: () => toast('Verrouillage automatique enregistré', 'success'),
   })
 
-  function applyTheme(nextDark: boolean) {
-    setDark(nextDark)
-    document.documentElement.classList.toggle('dark', nextDark)
-    localStorage.setItem('theme', nextDark ? 'dark' : 'light')
+  function applyTheme(next: Appearance) {
+    setAppearance(next)
+    applyAppearance(next)
+    localStorage.setItem('theme', next)
   }
 
   function applyColor(nextColor: string) {
@@ -112,10 +114,20 @@ export default function SettingsPage() {
   }
 
   return (
-    <WorkspacePage title="Paramètres">
+    <WorkspacePage title="Paramètres" description="Adaptez votre espace, vos accès et la protection de ce coffre." className="settings-page">
+      <nav className="settings-nav" aria-label="Sections des paramètres"><a href="#vault-settings">Ce coffre</a><a href="#appearance-settings">Apparence</a><a href="#access-settings">Protection</a>{!android && <a href="#browser-settings">Navigateur</a>}{__FLUXLOCK_DESKTOP__ && !android && <a href="#developer-settings" onClick={() => { const section = document.getElementById('developer-settings') as HTMLDetailsElement | null; if (section) section.open = true }}>Développeur</a>}</nav>
       <div className="workspace-columns">
-        {!android && <BrowserSettings />}
-        <form className="workspace-panel workspace-stack" onSubmit={(event) => { event.preventDefault(); rename.mutate() }}>
+        {android && <section className="workspace-panel workspace-stack" aria-labelledby="android-autofill-title">
+          <h2 id="android-autofill-title">Remplissage automatique Android</h2>
+          <p>Activez FluXlock dans les paramètres Android. Le mot de passe maître est demandé pour chaque remplissage. La première utilisation d’une application nécessite une association explicite.</p>
+          <p>Applications natives dès Android 8. Dès Android 14, les navigateurs compatibles Credential Manager peuvent demander les mots de passe du site exact. Les passkeys et cartes Android ne sont pas prises en charge par ce service.</p>
+          <div><Button type="button" variant="secondary" onClick={() => {
+            const bridge = (window as Window & { AndroidAutofill?: { openSettings(): void; isSupported(): boolean } }).AndroidAutofill
+            if (bridge?.isSupported()) bridge.openSettings()
+            else toast('Le remplissage système nécessite Android 8 ou une version ultérieure.', 'error')
+          }}>Configurer le remplissage Android</Button></div>
+        </section>}
+        <form id="vault-settings" className="workspace-panel workspace-stack" onSubmit={(event) => { event.preventDefault(); rename.mutate() }}>
           <h2>Ce coffre</h2>
           <Input label="Nom du coffre" value={vaultName} maxLength={80} required
             onChange={(event) => setVaultName(event.target.value)} disabled={rename.isPending} />
@@ -123,11 +135,12 @@ export default function SettingsPage() {
           {rename.isError && <p className="workspace-error" role="alert">{String(rename.error)}</p>}
           <div><Button type="submit" variant="secondary" icon={Save} loading={rename.isPending}>Enregistrer le nom</Button></div>
         </form>
-        <section className="workspace-panel workspace-stack" aria-labelledby="appearance-title">
+        <section className="workspace-panel workspace-stack" id="appearance-settings" aria-labelledby="appearance-title">
           <h2 id="appearance-title">Apparence</h2>
           <div className="workspace-segments" aria-label="Luminosité">
-            <button type="button" aria-pressed={!dark} onClick={() => applyTheme(false)}>Clair</button>
-            <button type="button" aria-pressed={dark} onClick={() => applyTheme(true)}>Sombre</button>
+            <button type="button" aria-pressed={appearance === 'system'} onClick={() => applyTheme('system')}>Système</button>
+            <button type="button" aria-pressed={appearance === 'light'} onClick={() => applyTheme('light')}>Clair</button>
+            <button type="button" aria-pressed={appearance === 'dark'} onClick={() => applyTheme('dark')}>Sombre</button>
           </div>
           <label className="workspace-field">Couleur d’accent
             <select value={color} onChange={(event) => applyColor(event.target.value)}>
@@ -139,7 +152,7 @@ export default function SettingsPage() {
           </label>
         </section>
 
-        <form className="workspace-panel workspace-stack" onSubmit={(event) => { event.preventDefault(); saveLock.mutate() }}>
+        <form id="access-settings" className="workspace-panel workspace-stack" onSubmit={(event) => { event.preventDefault(); saveLock.mutate() }}>
           <h2>Verrouillage automatique</h2>
           <label className="workspace-choice">
             <input type="checkbox" checked={autoLock} onChange={(event) => setAutoLock(event.target.checked)} />
@@ -185,6 +198,8 @@ export default function SettingsPage() {
           {toggleIsolation.isError && <p role="alert" className="workspace-error">{String(toggleIsolation.error)}</p>}
           <Link className="workspace-link" to="/transfer?vue=devices"><Smartphone size={17} aria-hidden="true" /> Gérer les appareils <ArrowRight size={16} aria-hidden="true" /></Link>
         </section>
+        {!android && <BrowserSettings />}
+        {__FLUXLOCK_DESKTOP__ && !android && <DeveloperSettings />}
       </div>
       <section className="workspace-panel workspace-stack workspace-danger" aria-labelledby="reset-settings">
         <h2 id="reset-settings">Réinitialisation</h2>

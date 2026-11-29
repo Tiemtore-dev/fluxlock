@@ -1,5 +1,12 @@
 # Autofill Android : intégration proposée
 
+> État du 28 novembre 2026 : les services Autofill natif et Credential Manager
+> pour les mots de passe sont maintenant implémentés et compilés dans un APK
+> de qualification. Aucune recette sur appareil n'est encore passée. Voir le
+> [bilan actuel et ses limites](../../../FluXlock-Reprise/personnel/AUTOFILL-ANDROID-2026-11-28.md).
+> Le texte du 23 novembre ci-dessous reste la conception historique ; ses
+> mentions « pas encore implémenté » ne décrivent plus l'état du code courant.
+
 23 novembre 2026. Document de conception après inspection du projet et consultation des API Android officielles. **Aucun service Android d’autofill n’est encore implémenté ou activé.** L’application Android existante conserve ses fonctions actuelles. L’extension MV3 et le relais desktop ne constituent pas une intégration Android.
 
 ## Point de départ dans le dépôt

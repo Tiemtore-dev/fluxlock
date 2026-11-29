@@ -1,6 +1,6 @@
 [package]
 name = "fluxlock"
-version = "2.5.0"
+version = "2.6.0"
 description = "SecureVault - Gestionnaire de mots de passe sécurisé avec backend intégré"
 authors = ["SecureVault Team"]
 license = "MIT"
@@ -8,18 +8,22 @@ repository = ""
 edition = "2021"
 default-run = "fluxlock"
 
+# Retain SQLx 0.7 APIs while bundling the SQLite security fixes. See vendor notice.
+[patch.crates-io]
+sqlx-sqlite = { path = "../../vendor/sqlx-sqlite" }
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "=2.6.3", features = [] }
 cc = "1.0"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "=2.11.6", features = [] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 url = "2.5"
 sha2 = "0.10"
 sqlx = { version = "0.7", features = ["sqlite", "runtime-tokio-rustls", "macros"], default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process"] }
 uuid = { version = "1.0", features = ["v4"] }
 chrono = "0.4"
 
@@ -28,6 +32,7 @@ secure-vault-crypto-core = { path = "../../rust-crypto-core" }
 
 # Additional crypto utilities
 tempfile = "3.8"
+memmap2 = "=0.9.12" # private disk-backed compatibility reader; RUSTSEC-2026-0186 patched
 hex = "0.4"
 rand = "0.8"  # For random generation
 base64 = "0.22"  # For encoding
@@ -67,10 +72,6 @@ hostname = "0.3"  # Pour obtenir le nom de la machine
 if-addrs = "0.13"  # Pour lister les interfaces réseau (IPv6 link-local)
 socket2 = "0.5"    # SO_REUSEADDR/SO_REUSEPORT pour le beacon UDP de découverte
 
-# CLI dependencies
-clap = { version = "4.4", features = ["derive"] }
-rpassword = "7.3"
-
 # Tauri plugins
 tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
@@ -96,12 +97,15 @@ path = "src/main.rs"
 # Tauri v2 - no custom-protocol needed
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri-plugin-updater = "2"
+tauri-plugin-updater = "=2.12.0"
 fluxlock-autofill-protocol = { path = "../../autofill-protocol" }
+clap = { version = "4.4", features = ["derive"] }
+rpassword = "7.3"
+tokio-rustls-cli = { package = "tokio-rustls", version = "0.26.4", default-features = false, features = ["aws-lc-rs"] }
 
 # ═══ Windows Hello biometric authentication ═══
 [dev-dependencies]
-tauri = { version = "2", features = ["test"] }
+tauri = { version = "=2.11.6", features = ["test"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.58", features = [
@@ -111,4 +115,10 @@ windows = { version = "0.58", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Console",
+    "Win32_System_Threading",
 ] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.21.1"

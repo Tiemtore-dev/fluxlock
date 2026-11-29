@@ -21,7 +21,7 @@ use serde::{Serialize, Deserialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::io::Write;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 
 use crate::crypto::{encrypt_data_secure, decrypt_data_secure};
@@ -65,7 +65,7 @@ pub struct SyncDevice {
 }
 
 /// Données internes sérialisées en JSON puis chiffrées
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct TrustStoreData {
     peers: HashMap<String, TrustedPeer>,
     #[serde(default)]
@@ -82,6 +82,10 @@ struct TrustStoreData {
     /// Appareils autorisés pour la synchronisation
     #[serde(default)]
     sync_devices: Vec<SyncDevice>,
+}
+
+impl Drop for TrustStoreData {
+    fn drop(&mut self) { self.device_signing_key.zeroize(); }
 }
 
 /// Données exportées pour la synchronisation P2P (signées ML-DSA-65)
@@ -163,11 +167,11 @@ impl TrustStore {
         // Migration de l'ancien fichier JSON non chiffré
         let legacy_path = self.store_path.with_extension("json");
         if legacy_path.exists() {
-            let data = std::fs::read_to_string(&legacy_path)
-                .map_err(|e| format!("Lecture legacy trust store: {}", e))?;
-            if let Ok(legacy) = serde_json::from_str::<TrustStoreData>(&data) {
-                self.peers = legacy.peers;
-                self.revoked_peers = legacy.revoked_peers;
+            let data = Zeroizing::new(std::fs::read_to_string(&legacy_path)
+                .map_err(|e| format!("Lecture legacy trust store: {}", e))?);
+            if let Ok(mut legacy) = serde_json::from_str::<TrustStoreData>(&data) {
+                self.peers = std::mem::take(&mut legacy.peers);
+                self.revoked_peers = std::mem::take(&mut legacy.revoked_peers);
                 // Sauvegarder en format chiffré
                 self.save()?;
                 // Supprimer l'ancien fichier non chiffré
@@ -177,54 +181,61 @@ impl TrustStore {
             }
         }
 
-        // Charger le fichier chiffré s'il existe
-        if self.store_path.exists() && self.device_keypair.is_none() {
-            let encrypted = std::fs::read_to_string(&self.store_path)
-                .map_err(|e| format!("Lecture trust store chiffré: {}", e))?;
-
-            let key = self.ts_key.as_ref().ok_or("Trust store non déverrouillé")?;
-            match decrypt_data_secure(&encrypted, key) {
+        // The restore candidate is prepared before the DB/files publication.
+        // Keep both ciphertexts on every failed unlock; never regenerate identity.
+        let candidate=self.store_path.with_file_name("trust_store.restore.enc");
+        let mut used_candidate=false;
+        if self.store_path.exists() || candidate.exists() {
+            let key=self.ts_key.as_ref().ok_or("Trust store non déverrouillé")?;
+            let decrypt = |path:&std::path::Path| -> Result<String,String> {
+                use std::io::Read;
+                let mut input=crate::backup_stream::open_source(path)?;
+                let mut encrypted=String::new();
+                std::io::Read::by_ref(&mut input).take(16*1024*1024+1).read_to_string(&mut encrypted).map_err(|_|"Registre illisible")?;
+                if encrypted.len()>16*1024*1024{return Err("Registre trop volumineux".into());}
+                decrypt_data_secure(&encrypted,key).map_err(|_|"Clé de registre invalide".into())
+            };
+            let decoded=decrypt(&self.store_path).or_else(|_|{let plain=decrypt(&candidate)?;used_candidate=true;Ok::<_,String>(plain)});
+            match decoded {
                 Ok(json) => {
-                    let data: TrustStoreData = serde_json::from_str(&json)
+                    let json = Zeroizing::new(json);
+                    let mut data: TrustStoreData = serde_json::from_str(&json)
                         .map_err(|e| format!("Parse trust store: {}", e))?;
-                    self.peers = data.peers;
-                    self.revoked_peers = data.revoked_peers;
+                    self.peers = std::mem::take(&mut data.peers);
+                    self.revoked_peers = std::mem::take(&mut data.revoked_peers);
                     self.sync_enabled = data.sync_enabled;
-                    self.sync_devices = data.sync_devices;
+                    self.sync_devices = std::mem::take(&mut data.sync_devices);
 
                     // Charger la clé de signature ML-DSA-65 si elle existe
                     if let Some(ref sk_b64) = data.device_signing_key {
-                        let sk_der = B64.decode(sk_b64)
-                            .map_err(|e| format!("Décodage base64 signing key: {}", e))?;
+                        let sk_der = Zeroizing::new(B64.decode(sk_b64)
+                            .map_err(|_| "Clé privée du registre invalide")?);
                         match secure_vault_crypto::MlDsaKeyPair::from_pkcs8_der(&sk_der) {
                             Ok(kp) => {
                                 eprintln!("[TRUST_STORE] ML-DSA-65 signing key chargée");
                                 self.device_keypair = Some(kp);
                             }
                             Err(e) => {
-                                eprintln!("[TRUST_STORE] WARN: clé ML-DSA corrompue, régénération: {}", e);
+                                let _ = e;
+                                return Err("Clé privée du registre invalide ; fichier conservé, aucune identité régénérée".into());
                             }
                         }
                     }
                 }
                 Err(e) => {
-                    // VULN-006: Ne pas réinitialiser silencieusement — signaler l'erreur.
-                    // Le fichier est sauvegardé mais l'utilisateur doit être averti.
-                    eprintln!("[TRUST_STORE] ERREUR: Déchiffrement du trust store échoué: {}", e);
-                    let backup_path = self.store_path.with_extension("enc.bak");
-                    let _ = std::fs::rename(&self.store_path, &backup_path);
-                    eprintln!("[TRUST_STORE] Ancien fichier sauvegardé: {:?}", backup_path);
-                    self.peers.clear();
-                    self.sync_devices.clear();
-                    self.sync_enabled = false;
-                    // Retourner une erreur au lieu de continuer silencieusement
-                    return Err(format!(
-                        "Trust store corrompu ou clé changée. Ancien fichier sauvegardé. \
-                         Les appareils de confiance devront être ré-appairés. Détail: {}", e
-                    ));
+                    // An unsuccessful unlock must never remove the registry:
+                    // otherwise a second attempt would generate a new identity.
+                    let _ = e;
+                    return Err("Trust store corrompu ou clé changée. Fichier conservé ; réessayez avec le coffre et la clé d’origine.".into());
                 }
             }
         }
+
+        if used_candidate {
+            self.save()?;
+        }
+        // Successful, authenticated load establishes which DB key survived.
+        if candidate.exists() { std::fs::remove_file(&candidate).map_err(|_|"Nettoyage de la copie de restauration impossible")?; }
 
         // Générer une paire ML-DSA-65 si aucune n'existe
         if self.device_keypair.is_none() {
@@ -236,6 +247,18 @@ impl TrustStore {
         }
 
         Ok(())
+    }
+
+    /// Prepare a recoverable key rotation without modifying the primary file.
+    pub(crate) fn prepare_restore(dir:&std::path::Path,old:&SecureKey,new:&SecureKey)->Result<(),String> {
+        let mut store=Self::load(dir)?;
+        store.unlock(old)?;
+        store.ts_key=Some(new.use_key(|k| {
+            let derived=secure_vault_crypto::derive_key_hkdf(k,Some(b"fluxlock-v1"),TRUST_STORE_HKDF_INFO,32).map_err(|_|"Dérivation de registre impossible")?;
+            Ok::<_,String>(SecureKey::from_slice(derived.expose_secret()))
+        })?);
+        store.store_path=dir.join("trust_store.restore.enc");
+        store.save()
     }
 
     /// Sauvegarde le trust store chiffré sur le disque (permissions 0600)
@@ -261,8 +284,8 @@ impl TrustStore {
             sync_enabled: self.sync_enabled,
             sync_devices: self.sync_devices.clone(),
         };
-        let json = serde_json::to_string(&data)
-            .map_err(|e| format!("Sérialisation trust store: {}", e))?;
+        let json = Zeroizing::new(serde_json::to_string(&data)
+            .map_err(|e| format!("Sérialisation trust store: {}", e))?);
 
         let encrypted = encrypt_data_secure(&json, key)
             .map_err(|e| format!("Chiffrement trust store: {}", e))?;
@@ -879,5 +902,38 @@ mod tests {
             store.list_trusted().iter().find(|p| p.name == "Peer").unwrap().transfer_count,
             5
         );
+    }
+    #[test]
+    fn wrong_unlock_preserves_the_original_identity_and_registry_for_retry() {
+        let dir=tempfile::tempdir().unwrap();let mut store=TrustStore::load(dir.path()).unwrap();let key=SecureKey::new(vec![44;32]);
+        store.unlock(&key).unwrap();store.trust_peer("synthetic","synthetic-fingerprint").unwrap();let identity=store.device_verifying_key_b64().unwrap();
+        let path=dir.path().join("trust_store.enc");let original=std::fs::read(&path).unwrap();store.lock();
+        for _ in 0..2 {
+            assert!(store.unlock(&SecureKey::new(vec![45;32])).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(),original,"failed unlock moved or replaced the encrypted registry");
+            assert!(!store.is_unlocked());
+        }
+        store.unlock(&key).unwrap();assert_eq!(store.device_verifying_key_b64().unwrap(),identity);assert!(store.is_trusted("synthetic-fingerprint"));
+    }
+
+}
+
+#[cfg(test)]
+mod restore_key_tests {
+    use super::*;
+    #[test]
+    fn prepared_restore_retains_identity_across_both_sides_of_publication() {
+        let old=SecureKey::new(vec![31;32]);let new=SecureKey::new(vec![77;32]);let wrong=SecureKey::new(vec![44;32]);
+        for committed in [false,true] {
+            let dir=tempfile::tempdir().unwrap();let mut store=TrustStore::load(dir.path()).unwrap();store.unlock(&old).unwrap();
+            let identity=store.device_verifying_key_b64().unwrap();let original=std::fs::read(dir.path().join("trust_store.enc")).unwrap();
+            TrustStore::prepare_restore(dir.path(),&old,&new).unwrap();
+            let candidate=dir.path().join("trust_store.restore.enc");let prepared=std::fs::read(&candidate).unwrap();
+            assert_eq!(std::fs::read(dir.path().join("trust_store.enc")).unwrap(),original);
+            let mut loaded=TrustStore::load(dir.path()).unwrap();assert!(loaded.unlock(&wrong).is_err());
+            assert_eq!(std::fs::read(&candidate).unwrap(),prepared);assert_eq!(std::fs::read(dir.path().join("trust_store.enc")).unwrap(),original);
+            let survived=if committed{&new}else{&old};loaded.unlock(survived).unwrap();assert_eq!(loaded.device_verifying_key_b64().unwrap(),identity);assert!(!candidate.exists());
+            loaded.lock();loaded.unlock(survived).unwrap();assert_eq!(loaded.device_verifying_key_b64().unwrap(),identity);
+        }
     }
 }

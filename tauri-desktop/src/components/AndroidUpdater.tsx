@@ -107,21 +107,6 @@ export function AndroidUpdater() {
     <div
       role="status"
       className="android-updater-banner"
-      style={{
-        position: 'fixed',
-        left: 12,
-        right: 12,
-        zIndex: 1000,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 12,
-        padding: '12px 14px',
-        borderRadius: 12,
-        background: 'var(--bg-elevated, var(--bg-secondary))',
-        border: '1px solid var(--info)',
-        color: 'var(--text-primary)',
-        boxShadow: '0 8px 24px rgba(0,0,0,0.3)',
-      }}
     >
       <Download size={20} style={{ flexShrink: 0, color: 'var(--info)' }} />
       <div style={{ flex: 1, minWidth: 0, fontSize: 'var(--text-sm)' }}>
@@ -139,7 +124,7 @@ export function AndroidUpdater() {
         type="button"
         aria-label="Masquer"
         onClick={() => setDismissed(true)}
-        style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
+        className="updater-dismiss"
       >
         <X size={16} />
       </button>

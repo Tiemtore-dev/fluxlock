@@ -50,9 +50,11 @@ blake3 = "1.5"                          # Hachage rapide (intégrité fichiers)
 hkdf = "0.12"                           # HKDF pour dérivation multi-clés
 
 # ═══════════════════════════════════════════════════════
-# Signatures & échange de clés (rétrocompatibilité v1)
+# Signatures & échange de clés (rétrocompatibilité v1 & WebAuthn RS256)
 # ═══════════════════════════════════════════════════════
-ed25519-dalek = "2.1"                   # Ed25519 — legacy, migration vers ML-DSA
+ed25519-dalek = { version = "=2.2.0", features = ["pkcs8"] }
+p256 = { version = "=0.14.0", features = ["ecdsa", "pkcs8"] }
+rsa = { version = "=0.9.10", features = ["sha2"] }
 x25519-dalek = "2.0"                    # X25519 — legacy, migration vers ML-KEM
 
 # ═══════════════════════════════════════════════════════
@@ -66,6 +68,9 @@ subtle = "2.5"                          # Comparaison constant-time
 # ═══════════════════════════════════════════════════════
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+ciborium = "=0.2.2"                    # Standard WebAuthn attestation CBOR encoding
+url = "=2.5.7"                         # Same parser version as the desktop backend
+psl = "=2.1.264"                       # Public suffix boundary for RP IDs
 bincode = "1.3"
 rmp-serde = "1.3"                       # MessagePack — format vault v2 (compact, non-ambigu)
 
