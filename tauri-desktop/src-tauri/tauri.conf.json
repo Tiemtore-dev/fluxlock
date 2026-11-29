@@ -18,6 +18,9 @@
       "icons/icon.ico"
     ],
     "createUpdaterArtifacts": "v1Compatible",
+    "android": {
+      "debugApplicationIdSuffix": ".test"
+    },
     "macOS": {
       "minimumSystemVersion": "10.15",
       "entitlements": "Entitlements.plist",

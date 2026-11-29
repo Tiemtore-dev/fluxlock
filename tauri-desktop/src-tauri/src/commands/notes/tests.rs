@@ -504,7 +504,7 @@ fn selected_file_stat_uses_real_plugin_and_keeps_unselected_paths_forbidden() {
                 cmd: "plugin:fs|stat".into(),
                 callback: tauri::ipc::CallbackFn(0),
                 error: tauri::ipc::CallbackFn(1),
-                url: "tauri://localhost".parse().unwrap(),
+                url: view.url().unwrap(),
                 body: tauri::ipc::InvokeBody::Json(
                     serde_json::json!({"path":path.to_string_lossy()}),
                 ),

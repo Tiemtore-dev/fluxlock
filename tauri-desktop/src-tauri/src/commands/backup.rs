@@ -361,6 +361,29 @@ pub async fn export_text_to_downloads(
     Ok(path.to_string_lossy().to_string())
 }
 
+/// Windows canonicalization yields `\\?\C:\...`; compare drive paths without that prefix.
+fn strip_verbatim(path: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        if !rest.starts_with(r"UNC\") && rest.as_bytes().get(1) == Some(&b':') {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path
+}
+
+fn authorize_cli_backup_source(
+    path: &std::path::Path,
+    approved: std::path::PathBuf,
+) -> Result<(), String> {
+    let resolved = path.canonicalize().map_err(|_| "Sauvegarde introuvable")?;
+    // Keep the approved snapshot: resolving it again could authorize a replaced link.
+    if strip_verbatim(resolved) != strip_verbatim(approved) {
+        return Err("Le chemin de sauvegarde a changé".into());
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize, zeroize::Zeroize)]
 #[zeroize(drop)]
 pub struct RestoreBackupRequest {
@@ -405,7 +428,7 @@ pub(crate) async fn restore_backup_service(mut request:RestoreBackupRequest,stat
     let path = std::path::Path::new(&request.backup_path);
     if let Some(app)=app_handle{authorize_backup_source(&app,state,path).await?;}else{
         let approved=approved_path.ok_or("Autorisation du chemin CLI absente")?;
-        if path.canonicalize().map_err(|_|"Sauvegarde introuvable")?!=approved{return Err("Le chemin de sauvegarde a changé".into());}
+        authorize_cli_backup_source(path, approved)?;
     }
     if crate::security_monitor::get_security_monitor()
         .is_readonly()
@@ -568,6 +591,62 @@ pub(crate) fn reset_storage(dir: &std::path::Path) -> Result<(), String> {
 #[cfg(test)]
 mod backup_scope_tests {
     use super::*;
+
+    #[test]
+    fn cli_backup_source_accepts_the_approved_file_and_rejects_other_or_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let selected = dir.path().join("selected.svbackup");
+        let other = dir.path().join("other.svbackup");
+        std::fs::write(&selected, b"selected fixture").unwrap();
+        std::fs::write(&other, b"other fixture").unwrap();
+        let approved = selected.canonicalize().unwrap();
+
+        assert!(authorize_cli_backup_source(&selected, approved.clone()).is_ok());
+        assert_eq!(
+            authorize_cli_backup_source(&other, approved.clone()).unwrap_err(),
+            "Le chemin de sauvegarde a changé"
+        );
+        assert_eq!(
+            authorize_cli_backup_source(&dir.path().join("missing.svbackup"), approved).unwrap_err(),
+            "Sauvegarde introuvable"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cli_backup_source_accepts_windows_canonical_and_drive_paths_for_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let selected = dir.path().join("selected.svbackup");
+        std::fs::write(&selected, b"fixture").unwrap();
+        let canonical = selected.canonicalize().unwrap();
+        let drive = std::path::PathBuf::from(
+            canonical.to_str().unwrap().strip_prefix(r"\\?\").unwrap(),
+        );
+        assert!(authorize_cli_backup_source(&drive, drive.clone()).is_ok());
+        assert!(authorize_cli_backup_source(&canonical, drive.clone()).is_ok());
+        assert!(authorize_cli_backup_source(&drive, canonical).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_backup_source_rejects_a_retargeted_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let selected = dir.path().join("selected.svbackup");
+        let other = dir.path().join("other.svbackup");
+        let link = dir.path().join("source.svbackup");
+        std::fs::write(&selected, b"selected fixture").unwrap();
+        std::fs::write(&other, b"other fixture").unwrap();
+        std::os::unix::fs::symlink(&selected, &link).unwrap();
+        let approved = link.canonicalize().unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+
+        assert_eq!(
+            authorize_cli_backup_source(&link, approved).unwrap_err(),
+            "Le chemin de sauvegarde a changé"
+        );
+    }
+
     #[tokio::test]
     async fn backup_paths_require_a_picker_grant_outside_the_backup_directory() {
         use tauri_plugin_fs::FsExt;
