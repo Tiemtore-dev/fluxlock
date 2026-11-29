@@ -11,6 +11,7 @@ export function Spinner({ size = 20, color = 'var(--accent)' }: SpinnerProps) {
       width={size}
       height={size}
       viewBox="0 0 24 24"
+      aria-hidden="true"
       fill="none"
       style={{ animation: 'spin 1s linear infinite' }}
     >

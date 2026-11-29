@@ -18,10 +18,11 @@ try {
     args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
   })
   const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker', { timeout: 15000 })
+  await worker.evaluate(async () => { for (let i = 0; i < 100 && typeof chrome === 'undefined'; i++) await new Promise((resolve) => setTimeout(resolve, 20)); if (typeof chrome === 'undefined') throw new Error('Extension API unavailable in startup context') })
   const backgroundPage = context.pages()[0] || await context.newPage()
   await backgroundPage.bringToFront()
   const cdp = await context.newCDPSession(backgroundPage)
-  await worker.evaluate(() => chrome.action.openPopup())
+  await worker.evaluate(async () => { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); await chrome.action.openPopup({ windowId: tab.windowId }) })
   const nativeContexts = await worker.evaluate(() => chrome.runtime.getContexts({ contextTypes: ['POPUP'] }))
   assert.equal(nativeContexts.length, 1, 'The toolbar action must create one actual POPUP context')
   const targets = await cdp.send('Target.getTargets')

@@ -5,6 +5,10 @@ import path from 'path'
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [react()],
+  // A public build-time boolean only: never expose signing environment values.
+  define: {
+    __FLUXLOCK_DESKTOP__: JSON.stringify(!['android', 'ios'].includes(process.env.TAURI_ENV_PLATFORM || '')),
+  },
   
   // Empêcher vite d'obscurcir les erreurs CORS
   clearScreen: false,

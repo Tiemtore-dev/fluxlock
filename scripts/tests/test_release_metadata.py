@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import tempfile
 from unittest.mock import patch
 
 source = Path(__file__).resolve().parents[1] / 'release-metadata.py'
@@ -10,6 +11,22 @@ spec.loader.exec_module(release)
 
 
 class ReleaseGuards(unittest.TestCase):
+    def test_versioned_signature_matches_release_and_legacy_is_refused(self):
+        import json
+        fixture = json.loads((source.parent.parent / 'tauri-desktop/src-tauri/tests/fixtures/update-signatures.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'artifact.sig'
+            path.write_text(fixture['signatures']['good'])
+            release.require_versioned_signature(path, '2.5.1')
+            with self.assertRaises(ValueError):
+                release.require_versioned_signature(path, '99.0.0')
+            path.write_text(fixture['signatures']['legacy'])
+            with self.assertRaises(ValueError):
+                release.require_versioned_signature(path, '2.5.1')
+            path.write_text('invalid base64')
+            with self.assertRaises(ValueError):
+                release.require_versioned_signature(path, '2.5.1')
+
     def test_synchronized_repository_versions(self):
         info = release.metadata(source.parent.parent)
         self.assertRegex(info['tag'], r'^v[0-9]+\.[0-9]+\.[0-9]+$')

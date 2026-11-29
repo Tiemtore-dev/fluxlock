@@ -67,9 +67,11 @@ jobs:
             args: "--target x86_64-apple-darwin"
             target: x86_64-apple-darwin
           - platform: "ubuntu-22.04"
-            args: ""
+            args: "--target x86_64-unknown-linux-gnu"
+            target: x86_64-unknown-linux-gnu
           - platform: "windows-latest"
-            args: ""
+            args: "--target x86_64-pc-windows-msvc"
+            target: x86_64-pc-windows-msvc
 
     runs-on: ${{ matrix.platform }}
 
@@ -97,10 +99,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install validated Rust toolchain
+        uses: dtolnay/rust-toolchain@1.91.1
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo
         uses: actions/cache@v4
@@ -114,6 +116,13 @@ jobs:
       - name: Install frontend dependencies
         working-directory: ./tauri-desktop
         run: npm ci
+
+      - name: Configure the native GUI and sole CLI bundle
+        shell: bash
+        run: |
+          python_bin="${{ runner.os == 'Windows' && 'python' || 'python3' }}"
+          "$python_bin" scripts/personnel-package.py prepare --target "${{ matrix.target }}" \
+            --output "$RUNNER_TEMP/personnel-package"
 
       - name: Decode Tauri Private Key
         shell: python
@@ -197,7 +206,7 @@ jobs:
           releaseBody: "Release interne — assets copiés vers fluxlock-releases."
           releaseDraft: false
           prerelease: false
-          args: ${{ matrix.args }} ${{ steps.macos-signing.outputs.args }}
+          args: ${{ matrix.args }} --config "${{ runner.temp }}/personnel-package/tauri.personnel.json" ${{ steps.macos-signing.outputs.args }} -- --locked
 
       - name: Vérifier le paquet macOS signé
         if: matrix.platform == 'macos-latest'
@@ -210,6 +219,23 @@ jobs:
             compatibility) codesign --verify --deep --strict "$app" ;;
             *) echo "::error::Mode de signature macOS inconnu"; exit 1 ;;
           esac
+
+      - name: Package standalone CLI archive
+        shell: bash
+        run: |
+          python_bin="${{ runner.os == 'Windows' && 'python' || 'python3' }}"
+          cli_args=()
+          if [[ "${{ matrix.platform }}" == "macos-latest" ]]; then
+            cli_args+=(--binary "tauri-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/FluXlock.app/Contents/MacOS/securevault-cli")
+          fi
+          "$python_bin" scripts/package-cli-release.py --target "${{ matrix.target }}" --output cli-release "${cli_args[@]}"
+
+      - name: Upload standalone CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-release-${{ matrix.target }}
+          path: cli-release/*.zip
+          if-no-files-found: error
 
       - name: Build native relay (macOS)
         if: matrix.platform == 'macos-latest'
@@ -271,8 +297,8 @@ jobs:
       - name: Set NDK_HOME
         run: echo "NDK_HOME=${ANDROID_HOME}/ndk/29.0.13846066" >> "$GITHUB_ENV"
 
-      - name: Install Rust stable (cibles Android)
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install validated Rust (Android targets)
+        uses: dtolnay/rust-toolchain@1.91.1
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
 
@@ -408,22 +434,34 @@ jobs:
           merge-multiple: true
           path: release-assets
 
+      - name: Download standalone CLI archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cli-release-*
+          merge-multiple: true
+          path: release-assets
+
       - name: List downloaded assets
         run: |
           echo "=== Assets téléchargés ==="
           ls -lh release-assets/
 
-      - name: Validate browser packages
+      - name: Validate browser and standalone CLI packages
         run: |
           python3 - <<'PY'
           import json, pathlib, re, zipfile
           root = pathlib.Path('.')
+          app_version = json.loads((root / 'tauri-desktop/src-tauri/tauri.conf.json').read_text())['version']
           extension = json.loads((root / 'browser-extension/manifest.json').read_text())['version']
           relay = re.search(r'^version = "([^"]+)"$', (root / 'native-host/Cargo.toml').read_text(), re.M).group(1)
-          for name in [f'FluXlock-extension_{extension}.zip'] + [
-              f'FluXlock-browser-host_{relay}_{target}.zip' for target in (
-                  'aarch64-apple-darwin', 'x86_64-apple-darwin',
-                  'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu')]:
+          targets = (
+              'aarch64-apple-darwin', 'x86_64-apple-darwin',
+              'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu')
+          for name in (
+              [f'FluXlock-extension_{extension}.zip']
+              + [f'FluXlock-browser-host_{relay}_{target}.zip' for target in targets]
+              + [f'FluXlock-cli_{app_version}_{target}.zip' for target in targets]
+          ):
               path = root / 'release-assets' / name
               assert path.is_file() and path.stat().st_size > 0, name
               with zipfile.ZipFile(path) as archive:
@@ -453,6 +491,7 @@ jobs:
               echo "::error::Paquet de mise à jour ou signature manquante : $asset"
               exit 1
             fi
+            python3 scripts/release-metadata.py --check-signature "release-assets/$asset.sig"
           done
 
           cat > release-assets/latest.json << EOF
@@ -527,6 +566,7 @@ jobs:
           | Android (mise à jour in-app ou installation manuelle) | \`FluXlock_*_android.apk\` |
           | Extension Chromium (à décompresser) | \`FluXlock-extension_*.zip\` |
           | Relais natif de l’extension (selon OS/architecture) | \`FluXlock-browser-host_*.zip\` |
+          | CLI autonome sans application graphique (macOS / Linux / Windows) | \`FluXlock-cli_*.zip\` |
 
           Le fichier SHA256SUMS permet de vérifier les téléchargements. Pour l’extension, mettre à jour les trois composants et refaire l’appairage. L’installation du relais reste explicite ; le zip inclut les instructions." \
             --latest \

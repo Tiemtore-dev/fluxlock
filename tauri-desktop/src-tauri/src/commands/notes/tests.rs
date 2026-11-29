@@ -21,9 +21,13 @@ async fn fixture(seed: u8) -> Fixture {
     let id = uuid::Uuid::new_v4().to_string();
     let state = AppState {
         autofill: Arc::new(crate::autofill::Service::default()),
-        auth_lifecycle: RwLock::new(()),
-        vault_catalog: Mutex::new(None),
-        selected_vault: Mutex::new(Some(crate::vault::Vault {
+        #[cfg(desktop)]
+        ssh_agent: std::sync::Arc::new(crate::ssh_agent::Manager::default()),
+        #[cfg(desktop)]
+        cli_service: std::sync::Arc::new(crate::cli::service::Controller::default()),
+        auth_lifecycle: Arc::new(RwLock::new(())),
+        vault_catalog: Arc::new(Mutex::new(None)),
+        selected_vault: Arc::new(Mutex::new(Some(crate::vault::Vault {
             descriptor: crate::vault::VaultDescriptor {
                 id: id.clone(),
                 name: "Fixture".into(),
@@ -31,19 +35,19 @@ async fn fixture(seed: u8) -> Fixture {
                 created_at: "fixture".into(),
             },
             directory: dir.path().to_owned(),
-        })),
-        vault_session: Mutex::new(Some(crate::vault::VaultSession {
+        }))),
+        vault_session: Arc::new(Mutex::new(Some(crate::vault::VaultSession {
             vault_id: id.clone(),
             user_id: user,
             key: SecureKey::from_slice(&[seed; 32]),
-        })),
+        }))),
         db: Arc::new(Mutex::new(Some(db))),
         current_user_id: Arc::new(Mutex::new(Some(user))),
         session_token: token.clone(),
         session: token,
         last_activity: Arc::new(Mutex::new(std::time::Instant::now())),
         auto_lock_minutes: Arc::new(Mutex::new(15)),
-        threat_reactor: Mutex::new(Arc::new(crate::threat_reactor::ThreatReactor::new())),
+        threat_reactor: Arc::new(Mutex::new(Arc::new(crate::threat_reactor::ThreatReactor::new()))),
         transfer_manager: Arc::new(Mutex::new(None)),
         decrypted_temp_files: Arc::new(Mutex::new(Vec::new())),
         data_dir: Arc::new(Mutex::new(Some(dir.path().to_owned()))),
@@ -170,7 +174,8 @@ async fn attachments_are_atomic_authenticated_and_protected_from_deletion() {
         .any(|w| w == b"ATTACHMENT_SENTINEL"));
     assert!(db.delete_secure_file(file.id, f.user).await.is_err());
     let mut output = Vec::new();
-    super::super::files::decrypt_verified_into(
+    crate::file_catalog::decrypt_verified_note_into(
+        &file,
         Path::new(&file.file_path),
         &f.key,
         &mut output,
@@ -182,7 +187,8 @@ async fn attachments_are_atomic_authenticated_and_protected_from_deletion() {
     assert!(read_detail(&f.state, db, &f.key, f.user, id).await.is_err());
     let destination = f.dir.path().join("export.txt");
     assert!(super::super::files::publish_new_file(&destination, |out| {
-        super::super::files::decrypt_verified_into(
+        crate::file_catalog::decrypt_verified_note_into(
+            &file,
             Path::new(&file.file_path),
             &f.key,
             out,
@@ -421,6 +427,16 @@ async fn encrypted_backup_restores_note_under_a_different_vault_directory() {
     assert!(file
         .file_path
         .starts_with(destination.path().to_str().unwrap()));
+    assert_eq!(
+        crate::file_catalog::read_metadata(&file, &target.key)
+            .unwrap()
+            .filename,
+        "restored.txt"
+    );
+    let mut content = Vec::new();
+    crate::file_catalog::decrypt_into(&file, Path::new(&file.file_path), &target.key, &mut content)
+        .unwrap();
+    assert_eq!(content, b"restored attachment");
 }
 
 #[test]
@@ -431,4 +447,146 @@ fn text_and_aead_bounds_reject_invalid_inputs_without_truncation() {
     assert!(valid_text("titre", &"x".repeat(MAX_NOTE_BYTES)).is_ok());
     let key = SecureKey::from_slice(&[1; 32]);
     assert!(crypt(&key, "invalid", 1, 1, 1, "body", b"text", true).is_err());
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
+fn selected_attachment_metadata_permission_resolves_for_main_local_view_only() {
+    // Real build-generated capabilities and runtime ACL resolution, not a JS mock.
+    let mut context: tauri::Context<tauri::test::MockRuntime> = crate::app_context();
+    let authority = context.runtime_authority_mut();
+    assert!(
+        authority
+            .resolve_access("plugin:fs|stat", "main", "main", &tauri::ipc::Origin::Local)
+            .is_some(),
+        "selected attachment stat blocked by the packaged desktop ACL"
+    );
+    assert!(authority
+        .resolve_access(
+            "plugin:fs|stat",
+            "autofill-auth-test",
+            "autofill-auth-test",
+            &tauri::ipc::Origin::Local
+        )
+        .is_none());
+    assert!(authority
+        .resolve_access(
+            "plugin:fs|stat",
+            "main",
+            "main",
+            &tauri::ipc::Origin::Remote {
+                url: "https://example.test".parse().unwrap()
+            }
+        )
+        .is_none());
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
+fn selected_file_stat_uses_real_plugin_and_keeps_unselected_paths_forbidden() {
+    use tauri_plugin_fs::FsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let selected = dir.path().join("selected.txt");
+    let other = dir.path().join("not-selected.txt");
+    std::fs::write(&selected, b"synthetic attachment").unwrap();
+    std::fs::write(&other, b"other file").unwrap();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_fs::init())
+        .build(crate::app_context())
+        .unwrap();
+    let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let metadata = |path: &Path| {
+        tauri::test::get_ipc_response(
+            &view,
+            tauri::webview::InvokeRequest {
+                cmd: "plugin:fs|stat".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(
+                    serde_json::json!({"path":path.to_string_lossy()}),
+                ),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            },
+        )
+    };
+    assert!(metadata(&selected).is_err());
+    assert!(validate_selected_attachment(app.handle(), selected.to_str().unwrap()).is_err());
+    // Same FsExt grant made by dialog 2.6.0 after the user selects one file.
+    app.fs_scope().allow_file(&selected).unwrap();
+    assert!(validate_selected_attachment(app.handle(), selected.to_str().unwrap()).is_ok());
+    assert!(validate_selected_attachment(app.handle(), other.to_str().unwrap()).is_err());
+    let value = metadata(&selected)
+        .unwrap()
+        .deserialize::<serde_json::Value>()
+        .unwrap();
+    assert_eq!(value["size"], 20);
+    assert!(metadata(&other).is_err());
+}
+
+#[tokio::test]
+#[ignore]
+async fn backup_stream_many_notes_memory_probe() {
+    let count: usize = std::env::var("FLUXLOCK_BACKUP_PROBE_NOTES")
+        .unwrap_or_else(|_| "80".into())
+        .parse()
+        .unwrap();
+    let mut f = fixture(37).await;
+    let password = "synthetic backup memory password";
+    let salt = crate::crypto::generate_salt();
+    f.key = crate::crypto::derive_encryption_key_from_password_secure(password, &salt).unwrap();
+    f.state.vault_session.lock().await.as_mut().unwrap().key = f
+        .key
+        .use_key(|key| Ok::<_, String>(SecureKey::from_slice(key)))
+        .unwrap();
+    {
+        let guard = f.state.db.lock().await;
+        sqlx::query("UPDATE users SET password_hash=?,crypto_salt=? WHERE id=?")
+            .bind(crate::crypto::hash_password(password).unwrap())
+            .bind(STANDARD.encode(salt))
+            .bind(f.user)
+            .execute(&guard.as_ref().unwrap().pool)
+            .await
+            .unwrap();
+    }
+    let text = "n".repeat(1024 * 1024);
+    for index in 0..count {
+        save(&f, &request(&format!("Note {index}"), &text))
+            .await
+            .unwrap();
+    }
+    let guard = f.state.db.lock().await;
+    let db = guard.as_ref().unwrap();
+    let archive = crate::backup_manager::create_backup(
+        db,
+        &f.dir.path().join("files"),
+        password,
+        "fixture",
+        &f.dir.path().join("backups"),
+    )
+    .await
+    .unwrap();
+    let output = f.dir.path().join("restored.db");
+    let files = f.dir.path().join("restored-files");
+    crate::backup_manager::restore_backup(&archive, password, &output, &files)
+        .await
+        .unwrap();
+    let restored = Database::new(&output).await.unwrap();
+    let restored_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM secure_notes")
+        .fetch_one(&restored.pool)
+        .await
+        .unwrap();
+    assert_eq!(restored_count, count as i64);
+    let first = stored(&restored, f.user, 1).await.unwrap();
+    let last = stored(&restored, f.user, count as i64).await.unwrap();
+    for row in [first, last] {
+        let body: Body =
+            serde_json::from_slice(&open(&f.key, &row, "body", &row.encrypted_body).unwrap())
+                .unwrap();
+        assert_eq!(body.text, text);
+    }
+    println!("NOTES_BACKUP_PROBE notes={count} text_mib={count} source_db_bytes={} archive_bytes={} restored_note_count_verified=true first_last_body_verified=true",std::fs::metadata(f.dir.path().join("sv.db")).unwrap().len(),std::fs::metadata(&archive).unwrap().len());
 }

@@ -34,6 +34,22 @@ pub fn compute_header_mac(key: &[u8; 32], data: &[u8]) -> Result<[u8; MAC_SIZE],
     Ok(output)
 }
 
+/// Same HMAC, read from disk with a bounded buffer.
+pub fn compute_header_mac_reader(key: &[u8; 32], mut reader: impl std::io::Read) -> Result<[u8; MAC_SIZE], CryptoError> {
+    let mut mac = HmacSha3_256::new_from_slice(key)
+        .map_err(|_| CryptoError::Generic("HMAC initialization failed".into()))?;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = match reader.read(&mut buffer) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result.map_err(|_| CryptoError::Generic("HMAC input read failed".into()))?,
+        };
+        if count == 0 { break; }
+        mac.update(&buffer[..count]);
+    }
+    Ok(mac.finalize().into_bytes().into())
+}
+
 /// Vérifie un HMAC-SHA3-256 en temps constant.
 ///
 /// # Sécurité
@@ -138,5 +154,25 @@ mod tests {
 
         // Correct MAC
         assert!(verify_header_mac(&key, data, &correct_mac).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use std::io::{Read,Error,ErrorKind};
+    #[test]
+    fn reader_mac_handles_short_reads_interruption_and_reports_failure() {
+        struct Short<'a>{data:&'a [u8],interrupted:bool}
+        impl Read for Short<'_>{fn read(&mut self,buffer:&mut [u8])->std::io::Result<usize>{
+            assert!(buffer.len()<=65536);
+            if !self.interrupted{self.interrupted=true;return Err(Error::from(ErrorKind::Interrupted));}
+            let n=7.min(buffer.len()).min(self.data.len());buffer[..n].copy_from_slice(&self.data[..n]);self.data=&self.data[n..];Ok(n)
+        }}
+        let data=vec![43;200001];let key=[17;32];
+        assert_eq!(compute_header_mac(&key,&data).unwrap(),compute_header_mac_reader(&key,Short{data:&data,interrupted:false}).unwrap());
+        struct Broken;
+        impl Read for Broken{fn read(&mut self,_:&mut [u8])->std::io::Result<usize>{Err(Error::other("synthetic read failure"))}}
+        assert!(compute_header_mac_reader(&key,Broken).is_err());
     }
 }

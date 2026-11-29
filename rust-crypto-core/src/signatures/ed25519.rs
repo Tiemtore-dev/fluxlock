@@ -22,8 +22,8 @@ impl KeyPair {
     /// Génère une nouvelle paire de clés aléatoire
     pub fn generate() -> Self {
         // Générer 32 bytes aléatoires pour la clé privée
-        let mut seed = [0u8; 32];
-        OsRng.fill_bytes(&mut seed);
+        let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(&mut *seed);
         
         let signing_key = SigningKey::from_bytes(&seed);
         let public_key = signing_key.verifying_key();
@@ -116,14 +116,13 @@ impl KeyPair {
         let priv_openssh = priv_key
             .to_openssh(ssh_key::LineEnding::LF)
             .map_err(|e| CryptoError::SignatureError(format!("ssh-key to_openssh failed: {e}")))?;
-        let trimmed_priv = zeroize::Zeroizing::new(priv_openssh.trim_end().to_string());
 
         let pub_openssh = priv_key
             .public_key()
             .to_openssh()
             .map_err(|e| CryptoError::SignatureError(format!("ssh-key public to_openssh failed: {e}")))?;
 
-        Ok((trimmed_priv, pub_openssh))
+        Ok((priv_openssh, pub_openssh))
     }
 
     /// Importe et valide une paire de clés Ed25519 depuis une clé privée au format OpenSSH (`-----BEGIN OPENSSH PRIVATE KEY-----`) via `ssh-key`.
@@ -177,6 +176,14 @@ pub fn verify_signature_from_bytes(message: &[u8], signature: &[u8], public_key_
         Err(_) => return false,
     };
     verify_signature(message, signature, &public_key)
+}
+
+/// Strict verification for untrusted SSH host bindings: reject low-order keys
+/// and non-canonical signatures without changing legacy verification APIs.
+pub fn verify_ssh_signature_strict(message:&[u8],signature:&[u8],public:&[u8;32])->bool {
+    let Ok(key)=VerifyingKey::from_bytes(public) else{return false;};
+    let Ok(signature)=Signature::from_slice(signature) else{return false;};
+    key.verify_strict(message,&signature).is_ok()
 }
 
 /// Structure pour la clé publique sérialisable
@@ -309,7 +316,7 @@ mod tests {
         let (priv_pem, pub_line) = keypair.to_openssh_keypair("fluxlock@local").unwrap();
 
         assert!(priv_pem.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----\n"));
-        assert!(priv_pem.ends_with("\n-----END OPENSSH PRIVATE KEY-----"));
+        assert!(priv_pem.ends_with("\n-----END OPENSSH PRIVATE KEY-----\n"));
         assert!(pub_line.starts_with("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA"));
         assert!(pub_line.ends_with(" fluxlock@local"));
         assert!(keypair.openssh_fingerprint().starts_with("SHA256:"));

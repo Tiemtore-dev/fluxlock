@@ -20,8 +20,12 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     webView.addJavascriptInterface(BiometricBridge(this, webView), "AndroidBiometric")
-    webView.addJavascriptInterface(AppUpdater(this, webView), "AndroidUpdater")
+    // The separate qualification package must never install a production APK.
+    if (!BuildConfig.APPLICATION_ID.endsWith(".test")) {
+      webView.addJavascriptInterface(AppUpdater(this, webView), "AndroidUpdater")
+    }
     webView.addJavascriptInterface(PublicStorage(this), "AndroidStorage")
+    webView.addJavascriptInterface(com.fluxlock.app.autofill.AutofillSettingsBridge(this), "AndroidAutofill")
   }
 
   /**

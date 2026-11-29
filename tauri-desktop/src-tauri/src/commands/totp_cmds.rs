@@ -10,12 +10,11 @@ use crate::security_monitor::get_security_monitor;
 use crate::AppState;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use secure_vault_crypto::{
-    base32_encode, decode_qr_image_bytes, generate_totp, parse_totp_migration_input,
-    TotpAlgorithm, TotpConfig,
+    decode_qr_image_bytes, generate_totp, parse_totp_migration_input, TotpAlgorithm, TotpConfig,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Décode en mémoire vive (100% pur Rust multiplateforme : macOS, Windows, Linux, Android)
 /// une image de QR Code (PNG, JPEG, WebP, BMP, GIF) et retourne les URIs `otpauth://` ou `otpauth-migration://` extraites.
@@ -23,7 +22,8 @@ pub fn decode_qr_image_in_memory(image_bytes: &[u8]) -> Result<Zeroizing<String>
     decode_qr_image_bytes(image_bytes).map_err(|e| e.to_string())
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, zeroize::Zeroize)]
+#[zeroize(drop)]
 pub struct ImportTotpMigrationRequest {
     /// Texte brut contenant une ou plusieurs URIs `otpauth-migration://offline?data=...`, `otpauth://totp/...` ou clés Base32
     pub raw_input: Option<String>,
@@ -39,7 +39,8 @@ pub struct ImportTotpMigrationResponse {
 
 pub const TABLE_TOTP_ENTRIES: &str = "totp_entries";
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, zeroize::Zeroize)]
+#[zeroize(drop)]
 pub struct CreateTotpEntryRequest {
     /// Nom du service / émetteur (ex: "GitHub", "Google", "AWS") — optionnel si `secret_or_uri` est une URI `otpauth://`
     pub issuer: Option<String>,
@@ -65,6 +66,7 @@ pub struct TotpLiveItem {
     pub code: String,
     pub period: u64,
     pub remaining_seconds: u64,
+    pub valid_until_unix: u64,
     pub digits: u8,
     pub algorithm: String,
 }
@@ -73,6 +75,14 @@ pub struct TotpLiveItem {
 pub async fn create_totp_authenticator(
     request: CreateTotpEntryRequest,
     state: State<'_, AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<i64, String> {
+    create_totp_authenticator_service(request, state.inner(), context).await
+}
+
+pub(crate) async fn create_totp_authenticator_service(
+    request: CreateTotpEntryRequest,
+    state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<i64, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -86,7 +96,7 @@ pub async fn create_totp_authenticator(
         return Err("La clé secrète Base32 ou l'URI otpauth:// est obligatoire".into());
     }
 
-    let parsed = TotpConfig::parse(raw)
+    let mut parsed = TotpConfig::parse(raw)
         .map_err(|e| format!("Graine TOTP invalide (RFC 6238 / Base32): {}", e))?;
 
     let issuer = request
@@ -134,26 +144,31 @@ pub async fn create_totp_authenticator(
         return Err("La période TOTP doit être comprise entre 1 et 300 secondes".into());
     }
 
-    let b32_secret = Zeroizing::new(base32_encode(&parsed.secret));
-    let canonical_uri = Zeroizing::new(format!(
-        "otpauth://totp/{}:{}?secret={}&issuer={}&algorithm={}&digits={}&period={}",
-        issuer.replace(':', " "),
-        account.replace(':', " "),
-        b32_secret.as_str(),
-        issuer,
-        algorithm.as_str(),
-        digits,
-        period
-    ));
+    parsed.issuer = Some(issuer.clone());
+    parsed.account = Some(account.clone());
+    parsed.algorithm = algorithm;
+    parsed.digits = digits;
+    parsed.period = period;
+    let canonical_uri = parsed.to_otpauth_uri(&issuer);
 
-    let user_id = state.current_user_id.lock().await.ok_or("Non authentifié")?;
+    let user_id = state
+        .current_user_id
+        .lock()
+        .await
+        .ok_or("Non authentifié")?;
     let db_guard = state.db.lock().await;
     let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
     let key = crate::get_or_fetch_vault_key(&state, user_id).await?;
 
     let enc_issuer = encrypt_field_secure(&issuer, &key, user_id, TABLE_TOTP_ENTRIES, "issuer")?;
     let enc_account = encrypt_field_secure(&account, &key, user_id, TABLE_TOTP_ENTRIES, "account")?;
-    let enc_uri = encrypt_field_secure(&canonical_uri, &key, user_id, TABLE_TOTP_ENTRIES, "secret_uri")?;
+    let enc_uri = encrypt_field_secure(
+        &canonical_uri,
+        &key,
+        user_id,
+        TABLE_TOTP_ENTRIES,
+        "secret_uri",
+    )?;
 
     let id = db
         .create_totp_entry(
@@ -168,7 +183,9 @@ pub async fn create_totp_authenticator(
         .await
         .map_err(|e| format!("Erreur enregistrement TOTP: {}", e))?;
 
-    let _ = db.log_action(user_id, "CREATE", "totp_entry", Some(id)).await;
+    let _ = db
+        .log_action(user_id, "CREATE", "totp_entry", Some(id))
+        .await;
     Ok(id)
 }
 
@@ -177,8 +194,19 @@ pub async fn get_totp_authenticators(
     state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<Vec<TotpLiveItem>, String> {
+    get_totp_authenticators_service(state.inner(), context).await
+}
+
+pub(crate) async fn get_totp_authenticators_service(
+    state: &crate::AppState,
+    context: crate::vault::VaultContext,
+) -> Result<Vec<TotpLiveItem>, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
-    let user_id = state.current_user_id.lock().await.ok_or("Non authentifié")?;
+    let user_id = state
+        .current_user_id
+        .lock()
+        .await
+        .ok_or("Non authentifié")?;
     let db_guard = state.db.lock().await;
     let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
     let key = crate::get_or_fetch_vault_key(&state, user_id).await?;
@@ -198,71 +226,129 @@ pub async fn get_totp_authenticators(
 
     for row in rows {
         let issuer = decrypt_field_secure(&row.issuer, &key, user_id, TABLE_TOTP_ENTRIES, "issuer")
-            .unwrap_or_else(|_| "Service 2FA".into());
-        let account = decrypt_field_secure(&row.account, &key, user_id, TABLE_TOTP_ENTRIES, "account")
-            .unwrap_or_default();
-        let Ok(secret_plain) = decrypt_field_secure(&row.secret_uri, &key, user_id, TABLE_TOTP_ENTRIES, "secret_uri") else {
-            continue;
-        };
+            .map_err(|_| format!("Émetteur TOTP corrompu (entrée {})", row.id))?;
+        let account =
+            decrypt_field_secure(&row.account, &key, user_id, TABLE_TOTP_ENTRIES, "account")
+                .map_err(|_| format!("Compte TOTP corrompu (entrée {})", row.id))?;
+        let secret_plain = decrypt_field_secure(
+            &row.secret_uri,
+            &key,
+            user_id,
+            TABLE_TOTP_ENTRIES,
+            "secret_uri",
+        )
+        .map_err(|_| format!("Graine TOTP corrompue (entrée {})", row.id))?;
         let secret_plain = Zeroizing::new(secret_plain);
-        if let Ok(out) = generate_totp(&secret_plain, now_unix) {
-            items.push(TotpLiveItem {
-                id: row.id,
-                source: "standalone".into(),
-                issuer,
-                account,
-                code: out.code,
-                period: out.period,
-                remaining_seconds: out.remaining_seconds,
-                digits: out.digits,
-                algorithm: out.algorithm,
-            });
-        }
+        let out = generate_totp(&secret_plain, now_unix)
+            .map_err(|_| format!("Configuration TOTP invalide (entrée {})", row.id))?;
+        items.push(TotpLiveItem {
+            id: row.id,
+            source: "standalone".into(),
+            issuer,
+            account,
+            code: out.code,
+            period: out.period,
+            remaining_seconds: out.remaining_seconds,
+            valid_until_unix: now_unix.saturating_add(out.remaining_seconds),
+            digits: out.digits,
+            algorithm: out.algorithm,
+        });
     }
 
     // 2. Identifiants de la table passwords possédant également un secret TOTP
+    let root = crate::password_store::migrate(db, &key, user_id).await?;
     let pw_rows = db
         .get_passwords(user_id)
         .await
         .map_err(|e| format!("Erreur lecture mots de passe TOTP: {}", e))?;
 
     for pw in pw_rows {
-        let Some(ref enc_totp) = pw.totp_secret else { continue };
+        let Some(ref enc_totp) = pw.totp_secret else {
+            continue;
+        };
         if enc_totp.trim().is_empty() {
             continue;
         }
-        let Ok(secret_plain) = decrypt_field_secure(enc_totp, &key, user_id, "passwords", "totp_secret") else {
-            continue;
-        };
+        let secret_plain =
+            crate::password_store::decrypt(&pw, &root, "totp_secret", enc_totp, &key)
+                .map_err(|_| format!("Graine TOTP liée corrompue (identifiant {})", pw.id))?;
         let secret_plain = Zeroizing::new(secret_plain);
-        let title = decrypt_field_secure(&pw.title, &key, user_id, "passwords", "title")
-            .unwrap_or_else(|_| pw.title.clone());
+        let title = crate::password_store::decrypt(&pw, &root, "title", &pw.title, &key)?;
         let username = pw
             .username
             .as_ref()
-            .and_then(|u| decrypt_field_secure(u, &key, user_id, "passwords", "username").ok())
+            .map(|u| crate::password_store::decrypt(&pw, &root, "username", u, &key))
+            .transpose()?
             .unwrap_or_default();
 
-        if let Ok(out) = generate_totp(&secret_plain, now_unix) {
-            items.push(TotpLiveItem {
-                id: pw.id,
-                source: "password".into(),
-                issuer: out.issuer.unwrap_or(title),
-                account: if !username.is_empty() {
-                    username
-                } else {
-                    out.account.unwrap_or_default()
-                },
-                code: out.code,
-                period: out.period,
-                remaining_seconds: out.remaining_seconds,
-                digits: out.digits,
-                algorithm: out.algorithm,
-            });
-        }
+        let out = generate_totp(&secret_plain, now_unix)
+            .map_err(|_| format!("Configuration TOTP liée invalide (identifiant {})", pw.id))?;
+        items.push(TotpLiveItem {
+            id: pw.id,
+            source: "password".into(),
+            issuer: out.issuer.unwrap_or(title),
+            account: if !username.is_empty() {
+                username
+            } else {
+                out.account.unwrap_or_default()
+            },
+            code: out.code,
+            period: out.period,
+            remaining_seconds: out.remaining_seconds,
+            valid_until_unix: now_unix.saturating_add(out.remaining_seconds),
+            digits: out.digits,
+            algorithm: out.algorithm,
+        });
     }
 
     Ok(items)
+}
+
+/// CLI least-access path: decrypt exactly the selected standalone authenticator.
+pub(crate) async fn generate_standalone_totp_service(
+    id: i64,
+    state: &crate::AppState,
+    context: crate::vault::VaultContext,
+) -> Result<TotpLiveItem, String> {
+    let _lease = crate::vault::access(state, &context).await?;
+    let user = crate::validate_session(state).await?;
+    let key = crate::get_or_fetch_vault_key(state, user).await?;
+    let database = state.db.lock().await;
+    let db = database.as_ref().ok_or("Coffre indisponible")?;
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT issuer,account,secret_uri FROM totp_entries WHERE id=? AND user_id=?",
+    )
+    .bind(id)
+    .bind(user)
+    .fetch_optional(&db.pool)
+    .await
+    .map_err(|_| "TOTP illisible")?;
+    let (issuer, account, secret) = row.ok_or("TOTP absent dans ce coffre")?;
+    let issuer = decrypt_field_secure(&issuer, &key, user, TABLE_TOTP_ENTRIES, "issuer")
+        .map_err(|_| "Émetteur TOTP altéré")?;
+    let account = decrypt_field_secure(&account, &key, user, TABLE_TOTP_ENTRIES, "account")
+        .map_err(|_| "Compte TOTP altéré")?;
+    let secret = Zeroizing::new(
+        decrypt_field_secure(&secret, &key, user, TABLE_TOTP_ENTRIES, "secret_uri")
+            .map_err(|_| "Graine TOTP altérée")?,
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "Horloge invalide")?
+        .as_secs();
+    let out = generate_totp(&secret, now).map_err(|_| "Configuration TOTP invalide")?;
+    Ok(TotpLiveItem {
+        id,
+        source: "standalone".into(),
+        issuer,
+        account,
+        code: out.code,
+        period: out.period,
+        remaining_seconds: out.remaining_seconds,
+        valid_until_unix: now.saturating_add(out.remaining_seconds),
+        digits: out.digits,
+        algorithm: out.algorithm,
+    })
 }
 
 #[tauri::command]
@@ -272,17 +358,33 @@ pub async fn delete_totp_authenticator(
     state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<bool, String> {
+    delete_totp_authenticator_service(id, source, state.inner(), context).await
+}
+
+pub(crate) async fn delete_totp_authenticator_service(
+    id: i64,
+    source: String,
+    state: &crate::AppState,
+    context: crate::vault::VaultContext,
+) -> Result<bool, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
     let monitor = get_security_monitor();
     if monitor.is_readonly().await {
         return Err("🚨 Système en mode lecture seule (protection ransomware)".into());
     }
-    let user_id = state.current_user_id.lock().await.ok_or("Non authentifié")?;
+    let user_id = state
+        .current_user_id
+        .lock()
+        .await
+        .ok_or("Non authentifié")?;
     let db_guard = state.db.lock().await;
     let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
 
+    if !matches!(source.as_str(), "password" | "standalone") {
+        return Err("Source TOTP inconnue".into());
+    }
     let deleted = if source == "password" {
-        db.set_password_totp_secret(id, user_id, None)
+        db.clear_password_totp_secret(id, user_id)
             .await
             .map_err(|e| format!("Erreur suppression TOTP lié: {}", e))?
     } else {
@@ -291,7 +393,9 @@ pub async fn delete_totp_authenticator(
             .map_err(|e| format!("Erreur suppression entrée TOTP: {}", e))?
     };
 
-    let _ = db.log_action(user_id, "DELETE", "totp_entry", Some(id)).await;
+    let _ = db
+        .log_action(user_id, "DELETE", "totp_entry", Some(id))
+        .await;
     Ok(deleted)
 }
 
@@ -303,6 +407,14 @@ pub async fn delete_totp_authenticator(
 pub async fn import_totp_migration_batch(
     request: ImportTotpMigrationRequest,
     state: State<'_, AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<ImportTotpMigrationResponse, String> {
+    import_totp_migration_batch_service(request, state.inner(), context).await
+}
+
+pub(crate) async fn import_totp_migration_batch_service(
+    request: ImportTotpMigrationRequest,
+    state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<ImportTotpMigrationResponse, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -320,6 +432,9 @@ pub async fn import_totp_migration_batch(
             .map(|(_, data)| data)
             .unwrap_or(b64_img.trim());
         if !clean.is_empty() {
+            if clean.len() > 20 * 1024 * 1024 {
+                return Err("Image QR Base64 trop volumineuse (max 20 Mio)".into());
+            }
             let img_bytes = Zeroizing::new(
                 STANDARD
                     .decode(clean)
@@ -341,12 +456,22 @@ pub async fn import_totp_migration_batch(
     let configs = parse_totp_migration_input(&combined_payload)
         .map_err(|e| format!("Erreur d'analyse de migration TOTP: {}", e))?;
 
-    let user_id = state.current_user_id.lock().await.ok_or("Non authentifié")?;
+    let user_id = state
+        .current_user_id
+        .lock()
+        .await
+        .ok_or("Non authentifié")?;
     let db_guard = state.db.lock().await;
     let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
     let key = crate::get_or_fetch_vault_key(&state, user_id).await?;
 
+    let mut transaction = db
+        .pool
+        .begin()
+        .await
+        .map_err(|e| format!("Erreur début import TOTP: {}", e))?;
     let mut imported_accounts = Vec::with_capacity(configs.len());
+    let mut imported_ids = Vec::with_capacity(configs.len());
     for (idx, cfg) in configs.iter().enumerate() {
         let issuer = cfg
             .issuer
@@ -356,24 +481,29 @@ pub async fn import_totp_migration_batch(
         let account = cfg.account.clone().unwrap_or_default();
         let canonical_uri = cfg.to_otpauth_uri(&issuer);
 
-        let enc_issuer = encrypt_field_secure(&issuer, &key, user_id, TABLE_TOTP_ENTRIES, "issuer")?;
-        let enc_account = encrypt_field_secure(&account, &key, user_id, TABLE_TOTP_ENTRIES, "account")?;
-        let enc_uri = encrypt_field_secure(&canonical_uri, &key, user_id, TABLE_TOTP_ENTRIES, "secret_uri")?;
+        let enc_issuer =
+            encrypt_field_secure(&issuer, &key, user_id, TABLE_TOTP_ENTRIES, "issuer")?;
+        let enc_account =
+            encrypt_field_secure(&account, &key, user_id, TABLE_TOTP_ENTRIES, "account")?;
+        let enc_uri = encrypt_field_secure(
+            &canonical_uri,
+            &key,
+            user_id,
+            TABLE_TOTP_ENTRIES,
+            "secret_uri",
+        )?;
 
-        let id = db
-            .create_totp_entry(
-                user_id,
-                &enc_issuer,
-                &enc_account,
-                &enc_uri,
-                cfg.algorithm.as_str(),
-                cfg.digits as i64,
-                cfg.period as i64,
-            )
+        let id = sqlx::query(
+            "INSERT INTO totp_entries (user_id, issuer, account, secret_uri, algorithm, digits, period) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        )
+            .bind(user_id).bind(&enc_issuer).bind(&enc_account).bind(&enc_uri)
+            .bind(cfg.algorithm.as_str()).bind(cfg.digits as i64).bind(cfg.period as i64)
+            .execute(&mut *transaction)
             .await
-            .map_err(|e| format!("Erreur stockage TOTP migré: {}", e))?;
+            .map_err(|e| format!("Erreur stockage TOTP migré: {}", e))?
+            .last_insert_rowid();
 
-        let _ = db.log_action(user_id, "IMPORT_MIGRATION", "totp_entry", Some(id)).await;
+        imported_ids.push(id);
         if account.is_empty() {
             imported_accounts.push(issuer);
         } else {
@@ -381,6 +511,15 @@ pub async fn import_totp_migration_batch(
         }
     }
 
+    transaction
+        .commit()
+        .await
+        .map_err(|e| format!("Erreur validation import TOTP: {}", e))?;
+    for id in imported_ids {
+        let _ = db
+            .log_action(user_id, "IMPORT_MIGRATION", "totp_entry", Some(id))
+            .await;
+    }
     Ok(ImportTotpMigrationResponse {
         imported_count: imported_accounts.len(),
         accounts: imported_accounts,

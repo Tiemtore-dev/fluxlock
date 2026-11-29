@@ -1,5 +1,5 @@
-use crate::AppState;
 use crate::secure_cleanup_decrypted_files;
+use crate::AppState;
 use tauri::State;
 
 pub(crate) async fn clear_session_key(state: &AppState, user_id: i64) {
@@ -17,11 +17,14 @@ pub(crate) async fn lock_session(state: &AppState) {
 /// Internal one-shot authentication must clear ordinary sessions without
 /// cancelling its own pending native prompt. External locks use lock_session.
 pub(crate) async fn lock_vault_data(state: &AppState) {
+    #[cfg(desktop)]
+    state.ssh_agent.clear().await;
     let id = state.current_user_id.lock().await.take();
     *state.session_token.lock().await = None;
     clear_session_key(state, id.unwrap_or_default()).await;
     secure_cleanup_decrypted_files(&state.decrypted_temp_files).await;
     clear_transfer_state(state).await;
+    super::backup::clear_backup_imports(state).await;
 }
 
 pub(crate) async fn clear_transfer_state(state: &AppState) {
@@ -41,17 +44,23 @@ pub(crate) async fn clear_transfer_state(state: &AppState) {
 }
 
 #[tauri::command]
-pub async fn local_logout(state: State<'_, AppState>,
+pub async fn local_logout(
+    state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<(), String> {
     let _lifecycle = state.auth_lifecycle.write().await;
     lock_context(&state, context).await
 }
 
-pub(crate) async fn lock_context(state: &AppState, context: crate::vault::VaultContext) -> Result<(), String> {
+pub(crate) async fn lock_context(
+    state: &AppState,
+    context: crate::vault::VaultContext,
+) -> Result<(), String> {
     let mut context = context;
     let authenticated = state.session_token.lock().await.is_some();
-    if !authenticated { context.token = None; }
+    if !authenticated {
+        context.token = None;
+    }
     crate::vault::check_context(&state, &context, authenticated).await?;
     lock_session(&state).await;
     Ok(())
@@ -59,7 +68,8 @@ pub(crate) async fn lock_context(state: &AppState, context: crate::vault::VaultC
 
 /// Met à jour le timestamp d'activité (appelé par le frontend sur interaction utilisateur)
 #[tauri::command]
-pub async fn notify_activity(state: State<'_, AppState>,
+pub async fn notify_activity(
+    state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<(), String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -69,7 +79,9 @@ pub async fn notify_activity(state: State<'_, AppState>,
 
 /// Configure le délai d'auto-lock en minutes
 #[tauri::command]
-pub async fn set_auto_lock_timeout(minutes: u64, state: State<'_, AppState>,
+pub async fn set_auto_lock_timeout(
+    minutes: u64,
+    state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<(), String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -85,44 +97,51 @@ pub async fn set_auto_lock_timeout(minutes: u64, state: State<'_, AppState>,
 /// Vérifie si l'inactivité a dépassé le seuil et verrouille automatiquement
 /// Le frontend doit appeler cette commande périodiquement (toutes les 30s)
 #[tauri::command]
-pub async fn check_auto_lock(state: State<'_, AppState>,
+pub async fn check_auto_lock(
+    state: State<'_, AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<serde_json::Value, String> {
+    check_auto_lock_service(state.inner(), context).await
+}
+
+pub(crate) async fn check_auto_lock_service(
+    state: &AppState,
     context: crate::vault::VaultContext,
 ) -> Result<serde_json::Value, String> {
     let _lifecycle = state.auth_lifecycle.write().await;
     let authenticated = state.session_token.lock().await.is_some();
     crate::vault::check_context(&state, &context, authenticated).await?;
-    let mut user = state.current_user_id.lock().await;
-    
+    let user = state.current_user_id.lock().await;
+
     let Some(user_id) = *user else {
         return Ok(serde_json::json!({ "locked": true, "reason": "not_authenticated" }));
     };
 
     let last_activity = *state.last_activity.lock().await;
     let timeout_minutes = *state.auto_lock_minutes.lock().await;
-    
+
     // 0 = désactivé
     if timeout_minutes == 0 {
         return Ok(serde_json::json!({ "locked": false, "reason": "disabled" }));
     }
-    
+
     let elapsed = last_activity.elapsed();
     let timeout = std::time::Duration::from_secs(timeout_minutes.saturating_mul(60));
-    
+
     if elapsed >= timeout {
-        debug_log!("🔒 Auto-lock déclenché : {} minutes d'inactivité", elapsed.as_secs() / 60);
-        
-        *state.session_token.lock().await = None;
-        *user = None;
-        clear_session_key(&state, user_id).await;
-        secure_cleanup_decrypted_files(&state.decrypted_temp_files).await;
+        debug_log!(
+            "🔒 Auto-lock déclenché : {} minutes d'inactivité",
+            elapsed.as_secs() / 60
+        );
+
         drop(user);
-        clear_transfer_state(&state).await;
+        lock_session(&state).await;
 
         // Log l'événement
         if let Some(db) = state.db.lock().await.as_ref() {
             let _ = db.log_action(user_id, "AUTO_LOCK", "session", None).await;
         }
-        
+
         Ok(serde_json::json!({
             "locked": true,
             "reason": "inactivity",

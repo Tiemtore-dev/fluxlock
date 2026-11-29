@@ -1,6 +1,7 @@
 import { Noise, b64, unb64, hex } from './noise.js'
 import { identity, pinPeer } from './identity.js'
 import { nativeHost } from './config.js'
+import { browserName } from './browser.js'
 export type Message = Record<string, unknown>
 export class Channel {
   private pending?: {resolve: (b: Uint8Array) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout>}
@@ -31,6 +32,9 @@ export class Channel {
     this.welcome = this.decode(await this.exchange(third))
     if (this.welcome.fingerprint !== this.fingerprint) throw new Error('Empreinte de connexion invalide')
     if (this.welcome.state === 'connected' && !record.peer) throw new Error('Appairage incomplet. Révoquez ce profil dans FluXlock puis reconnectez-le.')
+    if (this.welcome.state === 'connected' && Array.isArray(this.welcome.capabilities) && this.welcome.capabilities.includes('browser_info_v1')) {
+      await this.request({ op: 'browser_info', name: await browserName() })
+    }
   }
   private exchange(frame: Uint8Array): Promise<Uint8Array> {
     if (this.pending || !this.port) throw new Error('Canal occupé ou fermé')

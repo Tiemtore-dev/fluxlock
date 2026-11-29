@@ -7,6 +7,27 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.6.0] - 2026-11-29
+
+### Chiffrement Streaming Multi-Gio de Bout en Bout (`SENC v2`)
+
+- **Suppression de tous les plafonds mémoire à 32 Mio / 48 Mio** : les fichiers sécurisés, les pièces jointes de notes et les transferts P2P Wormhole utilisent désormais le flux `SENC v2` par blocs de 64 Kio à mémoire vive constante (~128 Kio à ~2 Mio quelle que soit la taille, jusqu’à la limite cryptographique du compteur 32 bits ≈ 256 Tio).
+- **Vérification double en une seule passe (`DualHashReader`) & Staging zéroïsé (`StagedOutput`)** : calcul simultané de `SHA-256` (`file3:`) et `BLAKE3` (`note1:`) sur un descripteur unique `O_NOFOLLOW` en comparaisons temps constant (`ConstantTimeEq`), lecture anticipée d’un bloc (*1-chunk lookahead*) sur les transferts P2P, et écrasement par zéros des fichiers temporaires en cas d’erreur, d’altération ou d’annulation.
+- **Imports URI directs sur Desktop et Android (`file://`, `content://`)** : ouverture directe du descripteur natif (`ContentResolver` FD sur Android) sans chargement mémoire ni conversion Base64 côté WebView.
+
+### CLI `securevault-cli` & Agent SSH Personnel (Desktop et Autonome)
+
+- **Contrôle et installation en 1 clic depuis l’application Desktop (`Mode développeur`)** : activation/désactivation à chaud du canal local mTLS 1.3 post-quantique (`X25519MLKEM768`, `ALPN = "fluxlock-cli/2"`) et installation/retrait atomique de la commande `securevault-cli` dans `~/.local/bin` (macOS/Linux) ou `%LOCALAPPDATA%\FluXlock\bin` (Windows).
+- **Archive binaire CLI indépendante (`FluXlock-cli_<version>_<target>.zip`)** : installation et utilisation 100 % autonomes sur serveur, VM ou poste de travail sans application graphique via `install-cli.py --install`, avec interopérabilité transparente du coffre SQLite.
+- **Agent SSH OpenSSH activable depuis le Desktop ou le CLI (`ssh start --foreground`)** : exposition contrôlée des clés `ssh-ed25519` choisies (TTL, budget de signatures, consentement par opération ou temporaire, refus strict du forwarding d’agent) aussi bien via l’interface graphique que directement au premier plan depuis un terminal autonome.
+
+### Extension Navigateur v0.6.0 (Chromium & Firefox), Autofill Android & Synchronisation
+
+- **Extension v0.6.0 autonome sans réouverture de fenêtre native** : authentification biométrique (Touch ID / Windows Hello) ou mot de passe directement depuis le canal post-quantique de l’extension, popover contextuel Shadow DOM sur les champs, remplissage des identifiants, codes TOTP, cartes bancaires (`cc-*`), profils d’adresse, Passkeys WebAuthn, générateur CSPRNG, détection automatique d’enregistrement/mise à jour et support Firefox MV3.
+- **Intégration Android `AutofillService` / `CredentialProviderService` & Synchronisation CRDT de contenu** : service natif d’autoremplissage Android, liaisons d’objets `v3:` / `card1:` / `profile1:` / `note1:` / `file3:` et résolution explicite des conflits de synchronisation.
+
+---
+
 ## [2.5.0] - 2026-11-25
 
 ### Cryptographie Post-Quantique Stable, Clés OpenSSH & Protection AAD

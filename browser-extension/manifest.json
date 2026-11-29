@@ -1,13 +1,25 @@
 {
   "manifest_version": 3,
   "name": "FluXlock",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1fThMqGlHo15GKi8TI8Zy6S9//OSycnsD8RwnDhS7sX9QxUce63H9c22ScG7PcKU22KOGyEFkmP2l6f4L+aNzOLmdL1Bvfmyxd+2txmzTUHYr4RTGzWfnEZ73J+vAXWP8VyWhT/9vqmOQ8/JqhiCyjgW6YyAphPHX+/lmA7W5LA+GNTiSM4cehPs9qGnGljLCjwwg8eUJ/cZzog025PombeuD7EeXkE4MbrVgmUs3moKPhdtXBvT8U3vJ1GfWWlHZZkJDSCjzJ5PyHnvg5nHbBGQbu/DipEqdeqgPHW3bY0tYiE693Xg9pzyAOgcozkFQZgBgSzc/PdybgfxQbFwQwIDAQAB",
   "description": "Remplissage autorisé par votre coffre local FluXlock.",
-  "minimum_chrome_version": "106",
-  "permissions": ["nativeMessaging", "activeTab", "scripting"],
+  "minimum_chrome_version": "115",
+  "permissions": ["nativeMessaging", "activeTab", "scripting", "webAuthenticationProxy", "storage", "alarms", "contextMenus", "sidePanel"],
+  "optional_host_permissions": ["https://*/*"],
   "background": {"service_worker": "worker.js", "type": "module"},
   "icons": {"32": "icons/32.png", "128": "icons/128.png"},
   "action": {"default_popup": "popup.html", "default_title": "FluXlock — Remplissage sécurisé", "default_icon": {"32": "icons/32.png", "128": "icons/128.png"}},
+  "side_panel": {"default_path": "popup.html?context=sidepanel"},
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {"default": "Ctrl+Shift+U", "mac": "Command+Shift+U"},
+      "description": "Ouvrir FluXlock"
+    },
+    "quick-autofill": {
+      "suggested_key": {"default": "Ctrl+Shift+L", "mac": "Command+Shift+L"},
+      "description": "Remplissage contextuel rapide FluXlock"
+    }
+  },
   "content_security_policy": {"extension_pages": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; connect-src 'self'; img-src 'self'; style-src 'self'; frame-ancestors 'none'"}
 }

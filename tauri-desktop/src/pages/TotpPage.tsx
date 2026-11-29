@@ -7,6 +7,7 @@ import { Button, Input, Spinner, Badge } from '../design-system/atoms'
 import { SearchBar, Modal } from '../design-system/molecules'
 import { useToast } from '../design-system/organisms'
 import { useClipboard } from '../hooks/useClipboard'
+import { captureVaultContext } from '../lib/vault-context'
 
 function formatOtpCode(code: string): string {
   if (code.length === 6) return `${code.slice(0, 3)} ${code.slice(3)}`
@@ -33,24 +34,37 @@ export default function TotpPage() {
   const [qrFileName, setQrFileName] = useState('')
   const qrInputRef = useRef<HTMLInputElement>(null)
   const [tick, setTick] = useState(0)
+  const qrReader = useRef<FileReader>()
+  useEffect(() => () => { qrReader.current?.abort() }, [])
+  function closeEditor() {
+    qrReader.current?.abort(); qrReader.current = undefined
+    setShowModal(false); setSecretOrUri(''); setMigrationText(''); setQrImageBase64(''); setQrFileName(''); setIssuer(''); setAccount('')
+  }
 
-  const { data: items = [], isLoading, refetch } = useQuery({
+  const { data: items = [], isLoading, isError, error, refetch } = useQuery({
     queryKey: ['totp-authenticators'],
     queryFn: totpAuthenticator.list,
-    refetchInterval: 5000,
+    retry: false,
   })
 
-  // Décrémente le compte à rebours chaque seconde et rafraîchit dès qu'une fenêtre de 30s expire
+  const isCurrent = (item: TotpLiveItem, now = Math.floor(Date.now() / 1000)) =>
+    Number.isFinite(item.valid_until_unix) && item.period > 0 &&
+    now >= item.valid_until_unix - item.period && now < item.valid_until_unix
+
+  // Use the native validity window, including after suspension or clock changes.
   useEffect(() => {
+    const refreshExpired = () => {
+      if (!isError && items.some((item) => !isCurrent(item))) {
+        void refetch({ cancelRefetch: false })
+      }
+    }
+    refreshExpired()
     const timer = setInterval(() => {
       setTick((t) => t + 1)
-      const nowSec = Math.floor(Date.now() / 1000)
-      if (nowSec % 30 === 0) {
-        void refetch()
-      }
+      refreshExpired()
     }, 1000)
     return () => clearInterval(timer)
-  }, [refetch])
+  }, [items, refetch, isError])
 
   const createMut = useMutation({
     mutationFn: () =>
@@ -107,9 +121,11 @@ export default function TotpPage() {
       return
     }
     setQrFileName(file.name)
+    qrReader.current?.abort()
     const reader = new FileReader()
+    qrReader.current = reader
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
+      if (qrReader.current === reader && typeof reader.result === 'string') {
         setQrImageBase64(reader.result)
       }
     }
@@ -123,15 +139,14 @@ export default function TotpPage() {
 
   const computeRemaining = (item: TotpLiveItem) => {
     void tick
-    const p = item.period || 30
     const nowSec = Math.floor(Date.now() / 1000)
-    return p - (nowSec % p)
+    return isCurrent(item, nowSec) ? item.valid_until_unix - nowSec : 0
   }
 
   return (
     <WorkspacePage
       title="Authentificateur 2FA (TOTP)"
-      description="Générateur de codes temporels RFC 6238 / RFC 4226 & Analyseur de QR Code / Migration Google Authenticator 100 % local en Rust"
+      description="Retrouvez vos codes de vérification. Ils se renouvellent automatiquement sur cet appareil."
       actions={
         <>
           <Button variant="secondary" icon={RefreshCw} onClick={() => void refetch()}>
@@ -159,29 +174,31 @@ export default function TotpPage() {
         </>
       }
     >
-      <section className="workspace-panel workspace-stack" aria-labelledby="totp-guide-title">
+      <section className="workspace-panel workspace-stack totp-guide" aria-labelledby="totp-guide-title">
         <details className="workspace-details">
           <summary id="totp-guide-title">
-            Guide : Migrer depuis Google Authenticator ou ajouter une graine 2FA (QR Code, URI ou clé Base32)
+            Ajouter un compte ou migrer depuis Google Authenticator
           </summary>
           <div className="workspace-stack text-sm mt-2">
             <p>
-              <strong>Option 1 — Migrer tous vos comptes depuis Google Authenticator en une seule fois :</strong> Dans Google Authenticator, ouvrez <em>Menu → Transférer des comptes → Exporter des comptes</em>. Prenez une capture d’écran du QR Code affiché (ou copiez le lien <code>otpauth-migration://offline?data=...</code>), puis cliquez sur <strong>Migrer / Scanner QR Code</strong> ci-dessus. Notre moteur Rust décode l’image et le flux Protobuf <strong>100 % en mémoire vive locale</strong> sans jamais quitter votre coffre.
+              <strong>Depuis Google Authenticator.</strong> Ouvrez <em>Menu → Transférer des comptes → Exporter des comptes</em>. Faites une capture du QR code, puis utilisez <strong>Migrer / Scanner QR Code</strong> pour l’importer dans le coffre.
             </p>
             <p>
-              <strong>Option 2 — Scanner le QR Code d’un site web (GitHub, AWS, Google…) :</strong> Faites une capture d’écran du QR Code 2FA affiché par le site et chargez-la dans l’onglet <strong>Migrer / Scanner QR Code</strong>, ou collez directement l’URL <code>otpauth://totp/...</code> ou la clé Base32 (ex. <code>JBSWY3DPEHPK3PXP</code>).
+              <strong>Depuis un site.</strong> Faites une capture du QR code de configuration ou copiez sa clé. Choisissez <strong>Ajouter un code 2FA</strong>, puis l’onglet correspondant à ce que vous avez copié.
             </p>
           </div>
         </details>
       </section>
 
-      <section className="workspace-panel workspace-stack" aria-labelledby="totp-list">
+      <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="totp-list">
         <h2 id="totp-list">Codes 2FA actifs ({items.length})</h2>
         <SearchBar value={search} onChange={setSearch} placeholder="Rechercher un service (GitHub, AWS, Google) ou un compte…" />
         {isLoading ? (
           <p role="status" className="workspace-label">
-            <Spinner size={18} /> Calcul des codes RFC 6238…
+            <Spinner size={18} /> Chargement des codes…
           </p>
+        ) : isError ? (
+          <p role="alert" className="workspace-empty">{String(error)}</p>
         ) : filtered.length === 0 ? (
           <p className="workspace-empty">
             Aucun code 2FA TOTP configuré. Cliquez sur « Migrer / Scanner QR Code » ou « Ajouter un code 2FA ».
@@ -203,10 +220,10 @@ export default function TotpPage() {
                   </div>
                   <div className="workspace-secret flex items-center gap-3">
                     <code
-                      className="font-mono text-xl font-bold tracking-wider px-3 py-1.5 rounded-lg border border-bd bg-input"
+                      className="totp-code"
                       style={{ color: urgent ? 'var(--warning)' : 'var(--accent-text)' }}
                     >
-                      {formatOtpCode(item.code)}
+                      {remaining > 0 ? formatOtpCode(item.code) : 'Actualisation…'}
                     </code>
                     <span
                       className="font-mono text-xs flex items-center gap-1"
@@ -221,9 +238,17 @@ export default function TotpPage() {
                       variant="secondary"
                       size="sm"
                       icon={Copy}
-                      onClick={() => {
-                        copy(item.code)
-                        toast(`Code ${item.issuer} (${item.code}) copié — effacé dans 30 s`, 'success')
+                      disabled={remaining === 0}
+                      onClick={async () => {
+                        if (!isCurrent(item)) { void refetch({ cancelRefetch: false }); return }
+                        const current = captureVaultContext()
+                        try {
+                          await copy(item.code)
+                          current()
+                          toast('Code copié — effacement demandé après 30 s', 'success')
+                        } catch {
+                          toast('La copie du code a échoué.', 'error')
+                        }
                       }}
                     >
                       Copier le code
@@ -247,7 +272,7 @@ export default function TotpPage() {
         )}
       </section>
 
-      <Modal open={showModal} onClose={() => setShowModal(false)} title="Ajouter ou Migrer des codes 2FA (TOTP — RFC 6238)" width={620}>
+      <Modal open={showModal} onClose={() => { if (!createMut.isPending && !migrationMut.isPending) closeEditor() }} title="Ajouter un code de vérification" width={620}>
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -279,27 +304,27 @@ export default function TotpPage() {
               aria-pressed={inputMode === 'migration'}
               onClick={() => setInputMode('migration')}
             >
-              QR Code / Migration Google Auth
+              QR code ou migration
             </button>
           </div>
 
           {inputMode === 'manual' ? (
             <>
               <Input
-                label="Service / Émetteur (Issuer)"
+                label="Service"
                 value={issuer}
                 onChange={(e) => setIssuer(e.target.value)}
                 placeholder="Ex: GitHub, Google, AWS, Binance…"
                 required
               />
               <Input
-                label="Compte / Email"
+                label="Compte ou adresse email"
                 value={account}
                 onChange={(e) => setAccount(e.target.value)}
                 placeholder="Ex: alice@example.com"
               />
               <Input
-                label="Clé secrète Base32 (affichée par le site sous le QR Code)"
+                label="Clé de configuration (sous le QR code)"
                 value={secretOrUri}
                 onChange={(e) => setSecretOrUri(e.target.value)}
                 placeholder="Ex: JBSWY3DPEHPK3PXP"
@@ -340,8 +365,8 @@ export default function TotpPage() {
           ) : (
             <div className="workspace-stack">
               <div className="rounded-lg p-3 border border-bd bg-input flex flex-col gap-2">
-                <p className="text-xs font-medium uppercase tracking-wide text-tx-secondary">
-                  1. Analyseur d’image QR Code 100 % local en Rust (Zéro réseau, Zéro disque)
+                <p className="text-sm font-medium text-tx-secondary">
+                  Importer une image de QR code
                 </p>
                 <div className="flex items-center gap-3 flex-wrap">
                   <Button
@@ -365,7 +390,7 @@ export default function TotpPage() {
 
               <div>
                 <label htmlFor="totp-migration-textarea" className="block text-xs font-medium text-tx-secondary uppercase mb-1">
-                  2. Ou collez une URL de lot Google Authenticator (otpauth-migration://offline?data=…) ou plusieurs lignes otpauth://
+                  Ou coller un lien Google Authenticator ou des liens otpauth://
                 </label>
                 <textarea
                   id="totp-migration-textarea"
@@ -388,10 +413,10 @@ export default function TotpPage() {
               disabled={inputMode === 'migration' && !qrImageBase64 && !migrationText.trim()}
             >
               {inputMode === 'migration'
-                ? 'Décoder en Rust et importer dans le coffre'
-                : 'Chiffrer la graine et activer le TOTP'}
+                ? 'Importer dans le coffre'
+                : 'Enregistrer le code 2FA'}
             </Button>
-            <Button type="button" variant="secondary" fullWidth onClick={() => setShowModal(false)}>
+            <Button type="button" variant="secondary" fullWidth disabled={createMut.isPending || migrationMut.isPending} onClick={closeEditor}>
               Annuler
             </Button>
           </div>

@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { useEffect } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { listen } from '@tauri-apps/api/event'
 import { invoke } from './lib/vault-context'
 import { useAuthStore } from './stores/authStore'
@@ -31,6 +32,21 @@ import TransferPage from './pages/TransferPage'
 function AppRoutes() {
   const { isAuthenticated, clearAuth, setDbReady } = useAuthStore()
   useKeyboardShortcuts()
+  const client = useQueryClient()
+  useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    let generation = 0
+    void listen<string>('fluxlock-cli-change', (event) => {
+      if (event.payload === 'locked') useAuthStore.getState().acceptNativeLock()
+      void client.invalidateQueries()
+      const request = ++generation
+      void vaults.list().then((overview) => {
+        if (!disposed && request === generation) useAuthStore.getState().setOverview(overview)
+      }).catch(() => {})
+    }).then((off) => { if (disposed) off(); else unlisten = off }).catch(() => {})
+    return () => { disposed = true; unlisten?.() }
+  }, [client])
   useEffect(() => {
     let disposed = false
     let unlisten: (() => void) | undefined
@@ -42,15 +58,6 @@ function AppRoutes() {
   }, [])
 
   useEffect(() => {
-    const saved = localStorage.getItem('theme')
-    if (saved === 'dark') document.documentElement.classList.add('dark')
-    else if (saved === 'light') document.documentElement.classList.remove('dark')
-    else if (window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.classList.add('dark')
-
-    const savedColor = localStorage.getItem('color-theme')
-    if (savedColor) document.documentElement.setAttribute('data-theme', savedColor)
-    else document.documentElement.removeAttribute('data-theme')
-
     invoke<string>('init_local_db')
       .then(() => vaults.list())
       .then((overview) => { useAuthStore.getState().setOverview(overview); setDbReady(true) })

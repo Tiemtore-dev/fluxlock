@@ -14,7 +14,7 @@ use windows::{
     },
 };
 
-pub(super) fn create(path: &str, first: bool) -> Result<NamedPipeServer, String> {
+pub(crate) fn create(path: &str, first: bool) -> Result<NamedPipeServer, String> {
     let sddl: Vec<u16> = "D:P(A;;GA;;;OW)\0".encode_utf16().collect();
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     unsafe {

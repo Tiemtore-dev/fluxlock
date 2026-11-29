@@ -4,6 +4,7 @@ import { Eye, EyeOff, RefreshCw, Smartphone, Trash2 } from 'lucide-react'
 import { Button, Input } from '../design-system/atoms'
 import { transfer, type SyncPairingOffer } from '../lib/vault-service'
 import { TemporaryCode } from './TemporaryCode'
+import { ContentSync } from './ContentSync'
 
 export function TransferDevices({ active, disabled }: { active: boolean; disabled: boolean }) {
   const client = useQueryClient()
@@ -86,7 +87,8 @@ export function TransferDevices({ active, disabled }: { active: boolean; disable
     || (start.error || join.error || cancel.error || pairing.error ? String(start.error || join.error || cancel.error || pairing.error) : '')
 
   return (
-    <div className="workspace-stack">
+    <div className="workspace-stack transfer-devices">
+      <ContentSync active={active} disabled={disabled} />
       <section className="workspace-panel workspace-stack" aria-labelledby="pair-devices">
         <div>
           <h2 id="pair-devices">Appairer deux appareils</h2>

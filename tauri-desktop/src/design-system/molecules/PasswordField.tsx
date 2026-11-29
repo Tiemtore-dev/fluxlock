@@ -12,11 +12,12 @@ interface PasswordFieldProps {
 export function PasswordField({ value, revealed, onToggleReveal, onCopy, copied }: PasswordFieldProps) {
   return (
     <div style={{
+      minWidth: 0,
       display: 'flex',
       alignItems: 'center',
       gap: 'var(--space-2)',
       background: 'var(--bg-input)',
-      border: '1px solid var(--border)',
+      border: '1px solid transparent',
       borderRadius: 'var(--radius-md)',
       padding: '8px 12px',
     }}>
@@ -25,7 +26,7 @@ export function PasswordField({ value, revealed, onToggleReveal, onCopy, copied 
         fontFamily: 'var(--font-mono)',
         fontSize: 'var(--text-sm)',
         color: 'var(--text-primary)',
-        letterSpacing: revealed ? '0.05em' : '0.2em',
+        letterSpacing: revealed ? '0' : '0.12em',
         overflow: 'hidden',
         textOverflow: 'ellipsis',
         whiteSpace: revealed ? 'pre' : 'nowrap',
@@ -46,6 +47,7 @@ export function PasswordField({ value, revealed, onToggleReveal, onCopy, copied 
           borderRadius: 'var(--radius-sm)',
           transition: `color var(--transition-fast)`,
         }}
+        aria-label={revealed ? 'Masquer le mot de passe' : 'Révéler le mot de passe'}
         title={revealed ? 'Masquer' : 'Révéler'}
       >
         {revealed ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -63,6 +65,7 @@ export function PasswordField({ value, revealed, onToggleReveal, onCopy, copied 
           borderRadius: 'var(--radius-sm)',
           transition: `color var(--transition-fast)`,
         }}
+        aria-label="Copier le mot de passe"
         title="Copier"
       >
         {copied ? <Check size={16} /> : <Copy size={16} />}

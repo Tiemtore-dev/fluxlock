@@ -94,7 +94,7 @@ export default function SystemSecurityPage() {
         <Link className="workspace-link" to="/security">Journal de sécurité</Link>
         <Button variant="secondary" icon={RefreshCw} onClick={() => { void status.refetch(); void filesystem.refetch() }}>Actualiser</Button>
       </>}>
-      <div className="workspace-columns">
+      <div className="workspace-columns protection-columns">
         <section className="workspace-panel workspace-stack" aria-labelledby="vault-protection">
           <h2 id="vault-protection">État du coffre</h2>
           {status.isError && <p role="alert" className="workspace-error">Impossible de lire l’état du coffre.</p>}

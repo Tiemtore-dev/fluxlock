@@ -76,19 +76,38 @@ async fn send<W: AsyncWrite + Unpin>(writer: &mut W, data: &[u8], native: bool) 
     writer.write_all(data).await?;
     writer.flush().await
 }
+fn valid_caller_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let collected: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    for arg in collected.iter().skip(1) {
+        if let Some(authority) = arg.strip_prefix("chrome-extension://") {
+            let id = authority.strip_suffix('/').unwrap_or(authority);
+            if id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b)) {
+                return true;
+            }
+        }
+    }
+    if collected.len() >= 3 && collected[1].ends_with(".json") {
+        let addon = collected[2].trim();
+        if (addon == "fluxlock-autofill@fluxlock.local"
+            || addon == "fluxlock-autofill-test@fluxlock.local")
+            && addon.len() <= 128
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
-    // Chrome supplies the calling extension origin. A spoofed argument does not
-    // bypass Noise pinning and native authentication in the desktop process.
-    let caller = std::env::args()
-        .nth(1)
-        .ok_or_else(|| io::Error::other("Browser origin required"))?;
-    let authority = caller
-        .strip_prefix("chrome-extension://")
-        .ok_or_else(|| io::Error::other("Invalid browser origin"))?;
-    let id = authority.strip_suffix('/').unwrap_or(authority);
-    if id.len() != 32 || !id.bytes().all(|b| (b'a'..=b'p').contains(&b)) {
-        return Err(io::Error::other("Invalid extension ID"));
+    // Browser supplies the calling extension origin (Chromium) or manifest + addon ID (Firefox).
+    // A spoofed argument does not bypass Noise pinning and native authentication in the desktop process.
+    if !valid_caller_args(std::env::args()) {
+        return Err(io::Error::other("Invalid browser extension caller"));
     }
     #[cfg(unix)]
     let stream = tokio::net::UnixStream::connect(endpoint()?).await?;
@@ -137,5 +156,23 @@ mod tests {
             .await
             .unwrap();
         assert!(frame(&mut b, true).await.is_err());
+    }
+    #[test]
+    fn caller_validation_accepts_chromium_and_firefox_and_rejects_unapproved() {
+        assert!(valid_caller_args([
+            "fluxlock-browser-host",
+            "chrome-extension://oifhfkkohaimodaedcjbnfbamhgocndg/"
+        ]));
+        assert!(valid_caller_args([
+            "fluxlock-browser-host",
+            "/tmp/com.fluxlock.browser.json",
+            "fluxlock-autofill@fluxlock.local"
+        ]));
+        assert!(!valid_caller_args(["fluxlock-browser-host"]));
+        assert!(!valid_caller_args([
+            "fluxlock-browser-host",
+            "/tmp/com.fluxlock.browser.json",
+            "evil@example.org"
+        ]));
     }
 }

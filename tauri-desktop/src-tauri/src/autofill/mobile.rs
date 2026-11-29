@@ -6,9 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Default)]
 pub struct Service {
     pub busy: AtomicBool,
+    #[cfg(target_os = "android")]
+    pub(crate) coordinator: crate::android_autofill::Coordinator,
 }
 impl Service {
     pub async fn cancel(&self) {
+        #[cfg(target_os = "android")]
+        self.coordinator.cancel().await;
         self.busy.store(false, Ordering::SeqCst);
     }
     pub async fn reset_vault(&self, _vault: &str) -> Result<(), String> {

@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <!-- Mise à jour in-app : lancer l'installeur système sur l'APK téléchargé -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Sauvegardes/exports dans Documents/FluXlock sur Android 7-9 (inutile dès Android 10) -->
@@ -39,6 +40,26 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".autofill.FluxAutofillService"
+            android:enabled="@bool/autofill_supported"
+            android:exported="true"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter><action android:name="android.service.autofill.AutofillService" /></intent-filter>
+            <meta-data android:name="android.autofill" android:resource="@xml/autofill_service" />
+        </service>
+        <activity android:name=".autofill.AutofillAuthActivity" android:exported="false"
+            android:excludeFromRecents="true" android:finishOnTaskLaunch="true" />
+        <activity android:name=".autofill.AutofillSettingsActivity" android:exported="true" />
+        <service android:name=".autofill.PasswordProviderService" android:exported="true"
+            android:enabled="@bool/credential_provider_supported"
+            android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE">
+            <intent-filter><action android:name="android.service.credentials.CredentialProviderService" /></intent-filter>
+            <meta-data android:name="android.credentials.provider" android:resource="@xml/password_provider" />
+        </service>
+        <activity android:name=".autofill.CredentialResultActivity" android:exported="false"
+            android:excludeFromRecents="true" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

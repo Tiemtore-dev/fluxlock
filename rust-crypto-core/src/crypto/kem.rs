@@ -181,6 +181,13 @@ impl KemPublicKey {
 
 /// Sérialise la clé privée pour stockage sécurisé.
 impl KemPrivateKey {
+    /// Public encapsulation key derived from this private seed.
+    pub fn public_key_bytes(&self) -> Vec<u8> {
+        let bytes = KeyExport::to_bytes(self.key().encapsulation_key());
+        let public: &[u8] = bytes.as_ref();
+        public.to_vec()
+    }
+
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let seed = KeyExport::to_bytes(self.key());
         let slice: &[u8] = seed.as_ref();

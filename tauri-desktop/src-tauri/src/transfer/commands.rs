@@ -30,28 +30,29 @@ use super::protocol::{self, TransferMessage, TransferItem, TransferItemType, DEF
 use super::session::SecureSession;
 use super::{ConnectionMethod, TransferState, TransferInfo, WORMHOLE_TTL_SECS};
 
-use crate::crypto::{encrypt_data_secure, decrypt_data_secure, encrypt_field_secure, decrypt_field_secure};
 
-/// Données d'un mot de passe sérialisées pour le transfert (plaintext transitoire)
-#[derive(Debug, Serialize, Deserialize)]
-struct TransferPasswordPayload {
-    pub title: String,
-    pub username: Option<String>,
-    pub password: String,
-    pub url: Option<String>,
-    pub notes: Option<String>,
-    pub category: Option<String>,
-}
 
-impl Drop for TransferPasswordPayload {
-    fn drop(&mut self) {
-        self.title.zeroize();
-        self.password.zeroize();
-        if let Some(ref mut u) = self.username { u.zeroize(); }
-        if let Some(ref mut u) = self.url { u.zeroize(); }
-        if let Some(ref mut n) = self.notes { n.zeroize(); }
-        if let Some(ref mut c) = self.category { c.zeroize(); }
+type TransferPasswordPayload = crate::CreatePasswordRequest;
+
+/// Fail closed for authenticated fields, and retain the full linked TOTP URI.
+async fn pack_password(
+    db: &crate::database::Database, key: &crate::secure_key::SecureKey, user_id: i64, id: i64,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    let root=crate::password_store::migrate(db,key,user_id).await?;
+    let pw = db.get_password(id,user_id).await.map_err(|_|"Lecture du mot de passe impossible")?.ok_or("Mot de passe sélectionné absent")?;
+    let read=|value:&str,field:&str|crate::password_store::decrypt(&pw,&root,field,value,key);
+    let mut payload = TransferPasswordPayload { title:String::new(), username:None, password:String::new(), url:None, notes:None, category:None, totp_secret:None };
+    payload.title = read(&pw.title,"title")?;
+    payload.password = read(&pw.password,"password")?;
+    payload.username = pw.username.as_deref().map(|v| read(v,"username")).transpose()?;
+    payload.url = pw.url.as_deref().map(|v| read(v,"url")).transpose()?;
+    payload.notes = pw.notes.as_deref().map(|v| read(v,"notes")).transpose()?;
+    payload.category = pw.category.as_deref().map(|v| read(v,"category")).transpose()?;
+    payload.totp_secret = pw.totp_secret.as_deref().filter(|s| !s.is_empty()).map(|v| read(v,"totp_secret")).transpose()?;
+    if let Some(secret) = payload.totp_secret.as_deref() {
+        secure_vault_crypto::TotpConfig::parse(secret).map_err(|_| "Configuration TOTP altérée")?;
     }
+    serde_json::to_vec(&payload).map(zeroize::Zeroizing::new).map_err(|_| "Sérialisation du mot de passe impossible".into())
 }
 
 /// Métadonnées d'un fichier sérialisées en tête du flux de transfert
@@ -122,7 +123,7 @@ impl TransferManager {
         })
     }
 
-    async fn start_registry_sync(&self, state: &crate::AppState) -> Result<(), String> {
+    pub(crate) async fn start_registry_sync(&self, state: &crate::AppState) -> Result<(), String> {
         let mut task = self.registry_sync_task.lock().await;
         if task.as_ref().is_some_and(|task| !task.is_finished()) {
             return Ok(());
@@ -136,6 +137,7 @@ impl TransferManager {
             session_token: state.session_token.clone(),
             isolation: state.isolation_mode.clone(),
             token,
+            content: Some(super::content_sync::Runtime::new(state).await?),
         };
         *task = Some(tokio::spawn(worker.run(listener, self.discovery.clone())));
         Ok(())
@@ -161,6 +163,43 @@ impl TransferManager {
         self.discovery.clear_offer().await;
     }
 
+}
+
+// I/O must yield to an explicit cancellation, isolation, expiry, or a pending
+// lifecycle writer (lock/switch). Tokio's fair RwLock prevents new readers when
+// a writer is queued. Only network waits are cancelled: filesystem/DB commits
+// finish under the existing lifecycle guard, never as detached blocking work.
+async fn transfer_io<T>(
+    state: &crate::AppState, context: &crate::vault::VaultContext, id: &str,
+    future: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::pin!(future);
+    let mut interval = tokio::time::interval(Duration::from_millis(50));
+    loop {
+        if state.auth_lifecycle.try_read().is_err() {
+            return Err("Transfert annulé par le verrouillage ou changement de coffre".into());
+        }
+        crate::vault::check_context(state, context, true).await?;
+        crate::validate_session(state).await?;
+        if *state.isolation_mode.lock().await { return Err("Transfert annulé en mode isolation".into()); }
+        {
+            let guard = state.transfer_manager.lock().await;
+            let manager = guard.as_ref().ok_or("Transfert annulé")?;
+            if !manager.transfer_roles.lock().await.contains_key(id) { return Err("Transfert annulé".into()); }
+        }
+        tokio::select! {
+            biased;
+            _ = interval.tick() => {},
+            result = &mut future => return result,
+        }
+    }
+}
+
+struct SensitiveMessage(TransferMessage);
+impl Drop for SensitiveMessage {
+    fn drop(&mut self) {
+        if let TransferMessage::DataChunk { data, .. } = &mut self.0 { data.zeroize(); }
+    }
 }
 
 const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(12);
@@ -192,7 +231,7 @@ fn capabilities(kind: OfferKind) -> Vec<String> {
     if kind == OfferKind::Pairing {
         capabilities.extend(["sync-pair-v2".into(), "sync-pair".into()]);
     } else {
-        capabilities.extend([OFFER_ACK_CAPABILITY.into(), "secure-notes-v1".into()]);
+        capabilities.extend([OFFER_ACK_CAPABILITY.into(), "secure-notes-v1".into(), "credentials-totp-v2".into()]);
     }
     capabilities
 }
@@ -211,6 +250,9 @@ fn read_hello(message: TransferMessage, kind: OfferKind) -> Result<PeerHello, St
     } else {
         None
     };
+    if kind == OfferKind::Transfer && !capabilities.iter().any(|c| c == "credentials-totp-v2") {
+        return Err("Mettez à jour les deux appareils pour préserver les TOTP et les confirmations de transfert".into());
+    }
     let pairing_protocol = match (kind, pairing) {
         (OfferKind::Pairing, Some(pairing)) => pairing,
         (OfferKind::Transfer, None) => PairingProtocol::Legacy,
@@ -299,9 +341,10 @@ async fn negotiate_offer(
     let TransferMessage::KemEncapsulation { ek_bytes } = protocol::read_message(stream).await? else {
         return Err("Protocole invalide : encapsulation KEM attendue".into());
     };
-    let (result, ct_bytes) = responder.complete_handshake(&body, &ek_bytes)?;
+    let (mut result, ct_bytes) = responder.complete_handshake(&body, &ek_bytes)?;
     protocol::write_message(stream, &TransferMessage::KemCiphertext { ct_bytes }).await?;
     let mut session = SecureSession::new(result.session_key, false)?;
+    result.session_key.zeroize();
     let first_message = session.recv_message(stream).await?;
     let valid = matches!(
         (kind, &first_message),
@@ -343,8 +386,9 @@ async fn initiate_offer(
     let TransferMessage::KemCiphertext { ct_bytes } = protocol::read_message(stream).await? else {
         return Err("Protocole invalide : encapsulation KEM attendue".into());
     };
-    let result = spake.finalize_with_kem(&ct_bytes)?;
+    let mut result = spake.finalize_with_kem(&ct_bytes)?;
     let session = SecureSession::new(result.session_key, true)?;
+    result.session_key.zeroize();
     Ok((peer, session, result.safety_number.clone()))
 }
 
@@ -429,39 +473,385 @@ async fn receive_offer(
 
 }
 
-const MAX_TRANSFER_ITEM_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PASSWORD_WIRE_BYTES: usize = 256 * 1024;
 const MAX_TRANSFER_METADATA_BYTES: usize = 8 * 1024;
+const MAX_NOTE_HEADER_WIRE_BYTES: usize = 12 + crate::commands::notes::MAX_BODY_JSON_BYTES;
 
-#[derive(Default)]
-struct LimitedTransferBuffer {
-    bytes: zeroize::Zeroizing<Vec<u8>>,
-}
-
-impl std::io::Write for LimitedTransferBuffer {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if data.len() > MAX_TRANSFER_ITEM_BYTES.saturating_sub(self.bytes.len()) {
-            return Err(std::io::Error::other("Fichier trop volumineux pour le transfert"));
+fn max_wire_bytes_for_item(kind: &TransferItemType) -> u64 {
+    match kind {
+        TransferItemType::Password => MAX_PASSWORD_WIRE_BYTES as u64,
+        TransferItemType::SecureFile => {
+            (4 + MAX_TRANSFER_METADATA_BYTES) as u64
+                + crate::file_catalog::MAX_STREAM_PLAINTEXT_BYTES
         }
-        self.bytes.extend_from_slice(data);
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        TransferItemType::SecureNote => {
+            (MAX_NOTE_HEADER_WIRE_BYTES as u64) + crate::file_catalog::MAX_STREAM_PLAINTEXT_BYTES
+        }
+        _ => 0,
     }
 }
 
 fn validate_transfer_chunk(
-    expected_item: u32, expected_chunk: u32, accumulated: usize,
-    item: u32, chunk: u32, size: usize, finished: bool, last: bool, last_chunk: bool,
+    expected_item: u32,
+    expected_chunk: u32,
+    accumulated: u64,
+    max_item_bytes: u64,
+    item: u32,
+    chunk: u32,
+    size: usize,
+    finished: bool,
+    last: bool,
+    last_chunk: bool,
 ) -> Result<(), String> {
-    if finished || item != expected_item || chunk != expected_chunk
-        || size == 0 || size > CHUNK_DATA_SIZE || (last && !last_chunk)
-        || accumulated.saturating_add(size) > crate::commands::notes::MAX_NOTE_WIRE_BYTES
+    let next_total = accumulated
+        .checked_add(size as u64)
+        .ok_or_else(|| "Taille de transfert invalide".to_owned())?;
+    if finished
+        || item != expected_item
+        || chunk != expected_chunk
+        || size == 0
+        || size > CHUNK_DATA_SIZE
+        || (last && !last_chunk)
+        || next_total > max_item_bytes
     {
         return Err("Séquence de blocs ou taille de transfert invalide".into());
     }
     Ok(())
+}
+
+enum StreamPiece {
+    Data(zeroize::Zeroizing<Vec<u8>>),
+    End,
+    Error(String),
+}
+
+struct ChunkingChannelWriter {
+    tx: tokio::sync::mpsc::Sender<StreamPiece>,
+    buffer: zeroize::Zeroizing<Vec<u8>>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ChunkingChannelWriter {
+    fn new(
+        tx: tokio::sync::mpsc::Sender<StreamPiece>,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            tx,
+            buffer: zeroize::Zeroizing::new(Vec::with_capacity(CHUNK_DATA_SIZE)),
+            cancelled,
+        }
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("Transfert annulé".into());
+        }
+        if !self.buffer.is_empty() {
+            let tail = zeroize::Zeroizing::new(std::mem::take(&mut *self.buffer));
+            self.tx
+                .blocking_send(StreamPiece::Data(tail))
+                .map_err(|_| "Transfert interrompu".to_owned())?;
+        }
+        self.tx
+            .blocking_send(StreamPiece::End)
+            .map_err(|_| "Transfert interrompu".to_owned())
+    }
+}
+
+impl std::io::Write for ChunkingChannelWriter {
+    fn write(&mut self, mut data: &[u8]) -> std::io::Result<usize> {
+        let total = data.len();
+        while !data.is_empty() {
+            if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(std::io::Error::other("Transfert annulé"));
+            }
+            let space = CHUNK_DATA_SIZE - self.buffer.len();
+            let take = space.min(data.len());
+            self.buffer.extend_from_slice(&data[..take]);
+            data = &data[take..];
+            if self.buffer.len() == CHUNK_DATA_SIZE {
+                let full = zeroize::Zeroizing::new(std::mem::replace(
+                    &mut *self.buffer,
+                    Vec::with_capacity(CHUNK_DATA_SIZE),
+                ));
+                self.tx
+                    .blocking_send(StreamPiece::Data(full))
+                    .map_err(|_| std::io::Error::other("Transfert interrompu"))?;
+            }
+        }
+        Ok(total)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(std::io::Error::other("Transfert annulé"));
+        }
+        Ok(())
+    }
+}
+
+struct ChannelReader {
+    rx: tokio::sync::mpsc::Receiver<StreamPiece>,
+    current: zeroize::Zeroizing<Vec<u8>>,
+    offset: usize,
+    ended: bool,
+}
+
+impl ChannelReader {
+    fn new(rx: tokio::sync::mpsc::Receiver<StreamPiece>) -> Self {
+        Self {
+            rx,
+            current: zeroize::Zeroizing::new(Vec::new()),
+            offset: 0,
+            ended: false,
+        }
+    }
+}
+
+impl std::io::Read for ChannelReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        while self.offset == self.current.len() {
+            if self.ended {
+                return Ok(0);
+            }
+            match self.rx.blocking_recv() {
+                Some(StreamPiece::Data(bytes)) => {
+                    self.current = bytes;
+                    self.offset = 0;
+                }
+                Some(StreamPiece::End) => {
+                    self.ended = true;
+                    return Ok(0);
+                }
+                Some(StreamPiece::Error(err)) => return Err(std::io::Error::other(err)),
+                None => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "Transfert interrompu",
+                    ))
+                }
+            }
+        }
+        let n = out.len().min(self.current.len() - self.offset);
+        out[..n].copy_from_slice(&self.current[self.offset..self.offset + n]);
+        self.offset += n;
+        Ok(n)
+    }
+}
+
+async fn update_transfer_progress(
+    state: &crate::AppState,
+    transfer_id: &str,
+    bytes_done: u64,
+    total_bytes: u64,
+) {
+    let pct = if total_bytes > 0 {
+        ((bytes_done.min(total_bytes).saturating_mul(99)) / total_bytes) as u8
+    } else {
+        50
+    };
+    let tm_guard = state.transfer_manager.lock().await;
+    if let Some(tm) = tm_guard.as_ref() {
+        if let Some(info) = tm.active_transfers.lock().await.get_mut(transfer_id) {
+            info.state = TransferState::Transferring {
+                progress_pct: pct,
+                bytes_sent: bytes_done,
+                total_bytes,
+            };
+        }
+    }
+}
+
+/// Sends a streamed item using 1-chunk lookahead so `is_last_chunk = true` is
+/// never transmitted unless the entire authenticated decryption + digest succeeded.
+async fn send_stream_from_rx(
+    state: &crate::AppState,
+    context: &crate::vault::VaultContext,
+    transfer_id: &str,
+    stream: &mut Box<dyn super::transport::AsyncReadWrite>,
+    secure_session: &mut SecureSession,
+    mut rx: tokio::sync::mpsc::Receiver<StreamPiece>,
+    item_index: u32,
+    is_last_item: bool,
+    bytes_sent_so_far: &mut u64,
+    total_offer_bytes: u64,
+) -> Result<u32, String> {
+    let first = transfer_io(state, context, transfer_id, async {
+        rx.recv()
+            .await
+            .ok_or_else(|| "Flux d’envoi interrompu".to_owned())
+    })
+    .await?;
+    let mut current = match first {
+        StreamPiece::Data(chunk) => chunk,
+        StreamPiece::Error(err) => return Err(err),
+        StreamPiece::End => return Err("Élément de transfert vide".into()),
+    };
+    let mut chunk_index = 0u32;
+    loop {
+        let next = transfer_io(state, context, transfer_id, async {
+            rx.recv()
+                .await
+                .ok_or_else(|| "Flux d’envoi interrompu".to_owned())
+        })
+        .await?;
+        match next {
+            StreamPiece::Error(err) => return Err(err),
+            StreamPiece::End => {
+                let len = current.len() as u64;
+                let integrity_hash = hex::encode(secure_vault_crypto::blake3_hash(&current));
+                let msg = SensitiveMessage(TransferMessage::DataChunk {
+                    item_index,
+                    chunk_index,
+                    data: std::mem::take(&mut *current),
+                    is_last: is_last_item,
+                    integrity_hash,
+                    is_last_chunk: true,
+                });
+                transfer_io(
+                    state,
+                    context,
+                    transfer_id,
+                    secure_session.send_message(stream, &msg.0),
+                )
+                .await?;
+                *bytes_sent_so_far = bytes_sent_so_far.saturating_add(len);
+                update_transfer_progress(state, transfer_id, *bytes_sent_so_far, total_offer_bytes)
+                    .await;
+                return Ok(chunk_index + 1);
+            }
+            StreamPiece::Data(next_chunk) => {
+                let len = current.len() as u64;
+                let integrity_hash = hex::encode(secure_vault_crypto::blake3_hash(&current));
+                let msg = SensitiveMessage(TransferMessage::DataChunk {
+                    item_index,
+                    chunk_index,
+                    data: std::mem::take(&mut *current),
+                    is_last: false,
+                    integrity_hash,
+                    is_last_chunk: false,
+                });
+                transfer_io(
+                    state,
+                    context,
+                    transfer_id,
+                    secure_session.send_message(stream, &msg.0),
+                )
+                .await?;
+                chunk_index = chunk_index
+                    .checked_add(1)
+                    .ok_or_else(|| "Trop de blocs dans le transfert".to_owned())?;
+                *bytes_sent_so_far = bytes_sent_so_far.saturating_add(len);
+                update_transfer_progress(state, transfer_id, *bytes_sent_so_far, total_offer_bytes)
+                    .await;
+                current = next_chunk;
+            }
+        }
+    }
+}
+
+type FileEncryptWorkerResult = Result<((u64, String), crate::commands::files::StagedOutput), String>;
+
+enum IncomingFileRx {
+    Header(zeroize::Zeroizing<Vec<u8>>),
+    Streaming {
+        _cancel: crate::sync_blobs::CancelWork,
+        tx: Option<tokio::sync::mpsc::Sender<StreamPiece>>,
+        worker: tokio::task::JoinHandle<FileEncryptWorkerResult>,
+        metadata: TransferFileMetadata,
+        output_path: std::path::PathBuf,
+        written: u64,
+    },
+}
+
+enum IncomingNoteRx {
+    Header(zeroize::Zeroizing<Vec<u8>>),
+    ReadyWithoutAttachment {
+        metadata: crate::commands::notes::PortableNote,
+    },
+    StreamingAttachment {
+        _cancel: crate::sync_blobs::CancelWork,
+        tx: Option<tokio::sync::mpsc::Sender<StreamPiece>>,
+        worker: tokio::task::JoinHandle<Result<crate::commands::notes::PreparedFile, String>>,
+        metadata: crate::commands::notes::PortableNote,
+        written: u64,
+    },
+}
+
+enum IncomingItemRx {
+    Password(zeroize::Zeroizing<Vec<u8>>),
+    File(IncomingFileRx),
+    Note(IncomingNoteRx),
+}
+
+impl IncomingItemRx {
+    fn start(expected: &TransferItemType) -> Result<Self, String> {
+        match expected {
+            TransferItemType::Password => Ok(Self::Password(zeroize::Zeroizing::new(Vec::new()))),
+            TransferItemType::SecureFile => Ok(Self::File(IncomingFileRx::Header(
+                zeroize::Zeroizing::new(Vec::new()),
+            ))),
+            TransferItemType::SecureNote => Ok(Self::Note(IncomingNoteRx::Header(
+                zeroize::Zeroizing::new(Vec::new()),
+            ))),
+            _ => Err("Type d’élément de transfert non pris en charge".into()),
+        }
+    }
+
+    async fn abort_and_join(self) {
+        match self {
+            Self::Password(mut buf) => buf.zeroize(),
+            Self::File(file_rx) => match file_rx {
+                IncomingFileRx::Header(mut hdr) => hdr.zeroize(),
+                IncomingFileRx::Streaming {
+                    _cancel,
+                    tx,
+                    worker,
+                    ..
+                } => {
+                    drop(tx);
+                    drop(_cancel);
+                    let _ = worker.await;
+                }
+            },
+            Self::Note(note_rx) => match note_rx {
+                IncomingNoteRx::Header(mut hdr) => hdr.zeroize(),
+                IncomingNoteRx::ReadyWithoutAttachment { .. } => {}
+                IncomingNoteRx::StreamingAttachment {
+                    _cancel,
+                    tx,
+                    worker,
+                    ..
+                } => {
+                    drop(tx);
+                    drop(_cancel);
+                    let _ = worker.await;
+                }
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn native_test_connection_pair() -> Result<((TransportConnection, SecureSession), (TransportConnection, SecureSession)), String> {
+    let listener = TransportListener::bind(0).await?;
+    let peer = DiscoveredPeer { name:"local test".into(), addr:"127.0.0.1".into(), port:listener.local_port, method:"Direct".into(), verified:false };
+    let code = handshake::generate_wormhole_code();
+    let outgoing = async {
+        let mut connection = listener.accept().await?;
+        let (_,mut session,safety) = initiate_offer(&mut connection.stream,&code,"sender",OfferKind::Transfer).await?;
+        send_transfer_offer(&mut connection.stream,&mut session,vec![],0,true).await?;
+        Ok::<_,String>((connection,session,safety))
+    };
+    let incoming = async { negotiate_offer(connect_to_peer(&peer).await?,&code,"receiver",OfferKind::Transfer).await };
+    let (outgoing,incoming)=tokio::join!(outgoing,incoming);
+    let (connection,session,safety)=outgoing?;let incoming=incoming?;
+    if safety != incoming.safety_number { return Err("Codes de vérification différents".into()); }
+    Ok(((connection,session),(incoming.connection,incoming.session)))
 }
 
 #[cfg(test)]
@@ -519,13 +909,13 @@ mod transfer_limits_tests {
 
     #[test]
     fn chunks_must_be_ordered_bounded_and_end_on_item_boundary() {
-        assert!(validate_transfer_chunk(1, 2, 12, 1, 2, 10, false, true, true).is_ok());
-        assert!(validate_transfer_chunk(1, 2, 12, 1, 3, 10, false, false, true).is_err());
-        assert!(validate_transfer_chunk(1, 2, 12, 0, 2, 10, false, false, true).is_err());
-        assert!(validate_transfer_chunk(1, 2, 12, 1, 2, 10, false, true, false).is_err());
-        assert!(validate_transfer_chunk(1, 2, 12, 1, 2, 10, true, false, true).is_err());
-        assert!(validate_transfer_chunk(1, 2, crate::commands::notes::MAX_NOTE_WIRE_BYTES,
-            1, 2, 10, false, false, true).is_err());
+        let cap = 1024u64;
+        assert!(validate_transfer_chunk(1, 2, 12, cap, 1, 2, 10, false, true, true).is_ok());
+        assert!(validate_transfer_chunk(1, 2, 12, cap, 1, 3, 10, false, false, true).is_err());
+        assert!(validate_transfer_chunk(1, 2, 12, cap, 0, 2, 10, false, false, true).is_err());
+        assert!(validate_transfer_chunk(1, 2, 12, cap, 1, 2, 10, false, true, false).is_err());
+        assert!(validate_transfer_chunk(1, 2, 12, cap, 1, 2, 10, true, false, true).is_err());
+        assert!(validate_transfer_chunk(1, 2, cap, cap, 1, 2, 10, false, false, true).is_err());
     }
 }
 
@@ -604,6 +994,10 @@ pub async fn transfer_create_offer(
     let db_guard = state.db.lock().await;
     let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
 
+    if request.item_ids.is_empty() || request.item_ids.len() > 128
+        || request.item_ids.iter().any(|id| *id <= 0)
+        || request.item_ids.iter().collect::<HashSet<_>>().len() != request.item_ids.len()
+    { return Err("Sélection de transfert invalide (1 à 128 éléments distincts)".into()); }
     let transfer_items = match request.item_type.as_str() {
         "passwords" => {
             let all_passwords = db.get_passwords(user_id).await
@@ -646,7 +1040,8 @@ pub async fn transfer_create_offer(
         }
         _ => return Err("Type de transfert non pris en charge".into()),
     };
-    let total_size: u64 = transfer_items.iter().map(|i| i.size).sum();
+    if transfer_items.len() != request.item_ids.len() { return Err("Un élément sélectionné est absent de ce coffre".into()); }
+    let total_size = transfer_items.iter().try_fold(0u64, |sum, item| sum.checked_add(item.size)).ok_or("Taille de transfert invalide")?;
 
     // Log l'action
     let _ = db.log_action(user_id, "TRANSFER_OFFER_CREATE", "transfer", None).await;
@@ -985,7 +1380,7 @@ pub async fn transfer_confirm_and_execute(
 
     // Determine our role
     let role = tm.transfer_roles.lock().await.get(&transfer_id).cloned()
-        .unwrap_or(TransferRole::Receiver);
+        .ok_or("Transfert inconnu ou annulé")?;
 
     // Take ownership of connection and session (remove from maps to avoid holding locks during I/O)
     let conn = tm.active_connections.lock().await.remove(&transfer_id);
@@ -1012,6 +1407,7 @@ pub async fn transfer_confirm_and_execute(
     // Drop tm_guard before long I/O operations to not hold the lock
     drop(tm_guard);
 
+    let result: Result<bool, String> = async {
     match role {
         TransferRole::Receiver => {
             if crate::security_monitor::get_security_monitor().is_readonly().await {
@@ -1027,30 +1423,52 @@ pub async fn transfer_confirm_and_execute(
 
             // Send safety number confirmation via SecureSession
             let confirm_msg = TransferMessage::SafetyNumberConfirm { confirmed: true };
-            secure_session.send_message(&mut stream, &confirm_msg).await?;
+            transfer_io(&state, &context, &transfer_id, secure_session.send_message(&mut stream, &confirm_msg)).await?;
 
             // Send transfer accept via SecureSession
             let accept = TransferMessage::TransferAccept { accepted: true };
-            secure_session.send_message(&mut stream, &accept).await?;
+            transfer_io(&state, &context, &transfer_id, secure_session.send_message(&mut stream, &accept)).await?;
 
             // Get vault key for re-encryption
             let vault_key = crate::get_or_fetch_vault_key(&state, user_id).await
                 .map_err(|e| format!("Erreur récupération clé vault: {}", e))?;
 
-            // Receive encrypted data chunks and store them
-            // Chunk accumulator: reassemble multi-chunk items before processing
-            let mut chunk_accumulator = zeroize::Zeroizing::new(Vec::new());
-            let mut next_chunk = 0;
+            // Receive encrypted data chunks and stream them directly to SENC v2 staging
+            let expected_total_bytes: u64 = {
+                // Best-effort progress denominator; never trusted for bounds enforcement
+                0
+            };
+            let _ = expected_total_bytes;
+            let mut active_item: Option<IncomingItemRx> = None;
+            let mut item_accumulated_bytes = 0u64;
+            let mut next_chunk = 0u32;
             let mut received_count = 0u32;
             let mut final_item_received = false;
             let mut total_received_bytes = 0u64;
-            loop {
-                match secure_session.recv_message(&mut stream).await {
+            let rx_loop_res: Result<(), String> = async {
+                loop {
+                    match transfer_io(&state, &context, &transfer_id, secure_session.recv_message(&mut stream)).await {
                     Ok(TransferMessage::DataChunk { item_index, chunk_index, data, is_last, integrity_hash, is_last_chunk }) => {
                         let data = zeroize::Zeroizing::new(data);
-                        validate_transfer_chunk(received_count, next_chunk, chunk_accumulator.len(),
-                            item_index, chunk_index, data.len(), final_item_received, is_last, is_last_chunk)?;
-                        total_received_bytes += data.len() as u64;
+                        let expected = expected_items.get(item_index as usize).ok_or("Élément absent de l’offre")?;
+                        if is_last && item_index as usize + 1 != expected_items.len() {
+                            return Err("Le contenu ne correspond pas à l’offre de transfert".into());
+                        }
+                        let max_item_bytes = max_wire_bytes_for_item(expected);
+                        validate_transfer_chunk(
+                            received_count,
+                            next_chunk,
+                            item_accumulated_bytes,
+                            max_item_bytes,
+                            item_index,
+                            chunk_index,
+                            data.len(),
+                            final_item_received,
+                            is_last,
+                            is_last_chunk,
+                        )?;
+                        item_accumulated_bytes = item_accumulated_bytes.saturating_add(data.len() as u64);
+                        total_received_bytes = total_received_bytes.saturating_add(data.len() as u64);
 
                         // VULN-012: Rejeter les chunks sans hash d'intégrité
                         let hash_ok = if integrity_hash.is_empty() {
@@ -1058,192 +1476,392 @@ pub async fn transfer_confirm_and_execute(
                             false
                         } else {
                             let computed = hex::encode(secure_vault_crypto::blake3_hash(&data));
-                            subtle::ConstantTimeEq::ct_eq(computed.as_bytes(), integrity_hash.as_bytes()).into()
+                            computed.len() == integrity_hash.len()
+                                && bool::from(subtle::ConstantTimeEq::ct_eq(computed.as_bytes(), integrity_hash.as_bytes()))
                         };
 
                         if !hash_ok {
                             return Err("Contrôle d’intégrité du bloc de transfert en échec".into());
                         }
 
-                        chunk_accumulator.extend_from_slice(&data);
-                        next_chunk += 1;
-                        if is_last_chunk {
-                            let mut complete_data = zeroize::Zeroizing::new(std::mem::take(&mut *chunk_accumulator));
-                            next_chunk = 0;
-
-                            let expected = expected_items.get(item_index as usize).ok_or("Élément absent de l’offre")?;
-                            let note_payload = complete_data.starts_with(crate::commands::notes::NOTE_WIRE_MAGIC);
-                            if note_payload != (*expected == TransferItemType::SecureNote) || (is_last && item_index as usize + 1 != expected_items.len()) {
-                                return Err("Le contenu ne correspond pas à l’offre de transfert".into());
+                        if chunk_index == 0 {
+                            // Early wire-type guard against offer/payload type confusion
+                            let starts_note = data.starts_with(crate::commands::notes::NOTE_WIRE_MAGIC);
+                            let starts_json = data.first() == Some(&b'{');
+                            match expected {
+                                TransferItemType::Password if !starts_json || starts_note => {
+                                    return Err("Le type reçu ne correspond pas à l’offre".into());
+                                }
+                                TransferItemType::SecureFile if starts_json || starts_note => {
+                                    return Err("Le type reçu ne correspond pas à l’offre".into());
+                                }
+                                TransferItemType::SecureNote if data.len() >= 8 && !starts_note => {
+                                    return Err("Le contenu ne correspond pas à l’offre de transfert".into());
+                                }
+                                _ => {}
                             }
-                            if note_payload {
-                                let guard = state.db.lock().await;
-                                let db = guard.as_ref().ok_or("Base indisponible")?;
-                                crate::commands::notes::receive_note(&state, db, &vault_key, user_id, &complete_data).await?;
-                                received_count += 1;
-                            } else {
-                            // Auto-detect legacy file/password payloads.
-                            let is_file_payload = complete_data.len() >= 4 && complete_data[0] != b'{';
-                            if (is_file_payload && *expected != TransferItemType::SecureFile)
-                                || (!is_file_payload && *expected != TransferItemType::Password)
-                            {
-                                return Err("Le type reçu ne correspond pas à l’offre".into());
+                            active_item = Some(IncomingItemRx::start(expected)?);
+                        }
+
+                        next_chunk = next_chunk
+                            .checked_add(1)
+                            .ok_or("Trop de blocs dans l’élément reçu")?;
+
+                        let item_state = active_item.as_mut().ok_or("État de réception absent")?;
+                        match item_state {
+                            IncomingItemRx::Password(buf) => {
+                                buf.extend_from_slice(&data);
                             }
-
-                            if is_file_payload {
-                                // ═══ FILE PAYLOAD: [4-byte meta_len LE][metadata JSON][plaintext bytes] ═══
-                                let meta_len = u32::from_le_bytes([
-                                    complete_data[0], complete_data[1],
-                                    complete_data[2], complete_data[3],
-                                ]) as usize;
-
-                                if meta_len > MAX_TRANSFER_METADATA_BYTES || complete_data.len() < 4 + meta_len {
-                                    complete_data.zeroize();
-                                    eprintln!("[TRANSFER] Receiver: fichier tronqué (metadata)");
-                                } else if let Ok(metadata) = serde_json::from_slice::<TransferFileMetadata>(&complete_data[4..4+meta_len]) {
-                                    let plaintext_start = 4 + meta_len;
-                                    let plaintext_data = &complete_data[plaintext_start..];
-                                    if metadata.original_size != plaintext_data.len() as i64
-                                        || !crate::commands::files::valid_export_name(&metadata.filename)
-                                    {
-                                        return Err("Métadonnées de fichier incohérentes".into());
-                                    }
-
-                                    // Re-chiffrer le nom de fichier avec notre clé vault
-                                    let encrypted_filename = encrypt_data_secure(&metadata.filename, &vault_key)
-                                        .map_err(|e| format!("Erreur chiffrement nom fichier: {}", e))?;
-
-                                    // Générer un ID unique et chiffrer avec streaming
-                                    let file_id = uuid::Uuid::new_v4().to_string();
-                                    let files_dir = crate::commands::files::files_dir(&state).await?;
-                                    let output_path = files_dir.join(format!("{}.senc", file_id));
-
-                                    // Chiffrer en streaming vers un fichier .senc
-                                    let out_path = output_path.clone();
-                                    let key_copy = vault_key.to_vec();
-                                    let plaintext_vec = zeroize::Zeroizing::new(plaintext_data.to_vec());
-                                    let encrypt_result = tokio::task::spawn_blocking(move || -> Result<u64, String> {
-                                        let key_arr: &[u8; 32] = key_copy.as_slice().try_into()
-                                            .map_err(|_| "Clé invalide".to_string())?;
-                                        let mut reader = std::io::Cursor::new(plaintext_vec.as_slice());
-                                        crate::commands::files::publish_new_file(&out_path, |dst| {
-                                            let mut writer = std::io::BufWriter::with_capacity(65536, dst);
-                                            secure_vault_crypto::encrypt_stream(key_arr, &mut reader, &mut writer, 0)
-                                                .map_err(|e| format!("Chiffrement streaming: {e}"))
-                                        })
-                                    }).await
-                                        .map_err(|e| format!("Thread: {}", e))?;
-
-                                    complete_data.zeroize();
-
-                                    match encrypt_result {
-                                        Ok(_bytes) => {
-                                            let output_path_str = output_path.to_str()
-                                                .ok_or_else(|| "Chemin sortie invalide".to_string())?;
-
-                                            let db_guard = state.db.lock().await;
-                                            if let Some(db) = db_guard.as_ref() {
-                                                match db.create_secure_file(
-                                                    user_id,
-                                                    &encrypted_filename,
-                                                    output_path_str,
-                                                    metadata.original_size,
-                                                    metadata.mime_type.as_deref(),
-                                                    metadata.integrity_hash.as_deref(),
-                                                ).await {
-                                                    Ok(sf_id) => {
-                                                        received_count += 1;
-                                                        let _ = db.log_action(user_id, "TRANSFER_RECEIVE", "file", Some(sf_id)).await;
-                                                        eprintln!("[TRANSFER] Receiver: stored file (id={})", sf_id);
-                                                    }
-                                                    Err(e) => {
-                                                        eprintln!("[TRANSFER] Receiver: DB insert file error: {}", e);
-                                                        let _ = std::fs::remove_file(&output_path);
-                                                    }
-                                                }
+                            IncomingItemRx::File(file_rx) => {
+                                let transition = if let IncomingFileRx::Header(hdr) = file_rx {
+                                    hdr.extend_from_slice(&data);
+                                    if hdr.len() >= 4 {
+                                        let meta_len = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+                                        if meta_len == 0 || meta_len > MAX_TRANSFER_METADATA_BYTES {
+                                            return Err("Métadonnées de fichier invalides ou trop volumineuses".into());
+                                        }
+                                        if hdr.len() >= 4 + meta_len {
+                                            let metadata: TransferFileMetadata =
+                                                serde_json::from_slice(&hdr[4..4 + meta_len])
+                                                    .map_err(|_| "Métadonnées de fichier invalides".to_owned())?;
+                                            if metadata.original_size < 0
+                                                || (metadata.original_size as u64) > crate::file_catalog::MAX_STREAM_PLAINTEXT_BYTES
+                                                || !crate::commands::files::valid_export_name(&metadata.filename)
+                                            {
+                                                return Err("Métadonnées de fichier incohérentes".into());
                                             }
-                                            drop(db_guard);
+                                            let remainder = zeroize::Zeroizing::new(hdr[4 + meta_len..].to_vec());
+                                            Some((metadata, remainder))
+                                        } else {
+                                            None
                                         }
-                                        Err(e) => {
-                                            eprintln!("[TRANSFER] Receiver: file encryption error: {}", e);
-                                        }
+                                    } else {
+                                        None
                                     }
                                 } else {
-                                    complete_data.zeroize();
-                                    eprintln!("[TRANSFER] Receiver: failed to parse file metadata");
-                                }
-                            } else if let Ok(payload) = serde_json::from_slice::<TransferPasswordPayload>(&complete_data) {
-                                // ═══ PASSWORD PAYLOAD: JSON pur ═══
-                                // Zeroize reassembled plaintext buffer
-                                complete_data.zeroize();
-                            // Re-encrypt ALL fields with our vault key and contextual AAD
-                            let encrypted_title = encrypt_field_secure(&payload.title, &vault_key, user_id, "passwords", "title")
-                                .map_err(|e| format!("Erreur chiffrement titre: {}", e))?;
-                            let encrypted_password = encrypt_field_secure(&payload.password, &vault_key, user_id, "passwords", "password")
-                                .map_err(|e| format!("Erreur re-chiffrement: {}", e))?;
-                            let encrypted_username = payload.username.as_ref()
-                                .map(|u| encrypt_field_secure(u, &vault_key, user_id, "passwords", "username"))
-                                .transpose()
-                                .map_err(|e| format!("Erreur chiffrement username: {}", e))?;
-                            let encrypted_url = payload.url.as_ref()
-                                .map(|u| encrypt_field_secure(u, &vault_key, user_id, "passwords", "url"))
-                                .transpose()
-                                .map_err(|e| format!("Erreur chiffrement url: {}", e))?;
-                            let encrypted_notes = payload.notes.as_ref()
-                                .map(|n| encrypt_field_secure(n, &vault_key, user_id, "passwords", "notes"))
-                                .transpose()
-                                .map_err(|e| format!("Erreur chiffrement notes: {}", e))?;
-                            let encrypted_category = payload.category.as_ref()
-                                .map(|c| encrypt_field_secure(c, &vault_key, user_id, "passwords", "category"))
-                                .transpose()
-                                .map_err(|e| format!("Erreur chiffrement catégorie: {}", e))?;
-
-                            // Store in local DB — preserve original category, fallback to "📥 Transfert"
-                            let db_guard = state.db.lock().await;
-                            if let Some(db) = db_guard.as_ref() {
-                                let final_category = if let Some(ref cat) = encrypted_category {
-                                    cat.clone()
-                                } else {
-                                    encrypt_field_secure("📥 Transfert", &vault_key, user_id, "passwords", "category")
-                                        .unwrap_or_else(|_| "📥 Transfert".to_string())
+                                    None
                                 };
-                                match db.create_password(
-                                    user_id,
-                                    &encrypted_title,
-                                    encrypted_username.as_deref(),
-                                    &encrypted_password,
-                                    encrypted_url.as_deref(),
-                                    encrypted_notes.as_deref(),
-                                    Some(&final_category),
-                                ).await {
-                                    Ok(pw_id) => {
-                                        received_count += 1;
-                                        let _ = db.log_action(user_id, "TRANSFER_RECEIVE", "password", Some(pw_id)).await;
-                                        // EXP-009: Ne pas logger les titres en production
-                                        #[cfg(debug_assertions)]
-                                        eprintln!("[TRANSFER] Receiver: stored password '{}' (id={})", payload.title, pw_id);
-                                        #[cfg(not(debug_assertions))]
-                                        eprintln!("[TRANSFER] Receiver: stored password (id={})", pw_id);
+
+                                if let Some((metadata, remainder)) = transition {
+                                    let files_dir = crate::commands::files::files_dir(&state).await?;
+                                    let output_path = files_dir.join(format!("{}.senc", uuid::Uuid::new_v4()));
+                                    let out_clone = output_path.clone();
+                                    let worker_key = vault_key.use_key(|b| Ok::<_, String>(crate::secure_key::SecureKey::from_slice(b)))?;
+                                    let cancel = crate::sync_blobs::CancelWork::new();
+                                    let flag = cancel.0.clone();
+                                    let (tx, rx) = tokio::sync::mpsc::channel::<StreamPiece>(2);
+                                    let worker = tokio::task::spawn_blocking(move || -> FileEncryptWorkerResult {
+                                        let mut staged = crate::commands::files::StagedOutput::new(&out_clone)?;
+                                        let mut reader = ChannelReader::new(rx);
+                                        let res = {
+                                            let mut writer = std::io::BufWriter::with_capacity(
+                                                65536,
+                                                crate::commands::files::CancelWriter {
+                                                    inner: staged.file_mut(),
+                                                    flag: flag.clone(),
+                                                },
+                                            );
+                                            let out = crate::crypto::encrypt_file_stream_with_hash(
+                                                &worker_key,
+                                                &mut reader,
+                                                &mut writer,
+                                                0,
+                                            )
+                                            .map_err(|e| format!("Chiffrement streaming: {e}"))?;
+                                            std::io::Write::flush(&mut writer).map_err(|e| e.to_string())?;
+                                            out
+                                        };
+                                        crate::commands::files::check_cancelled(&flag)?;
+                                        staged.sync()?;
+                                        Ok((res, staged))
+                                    });
+                                    *file_rx = IncomingFileRx::Streaming {
+                                        _cancel: cancel,
+                                        tx: Some(tx),
+                                        worker,
+                                        metadata,
+                                        output_path,
+                                        written: 0,
+                                    };
+                                    if !remainder.is_empty() {
+                                        if let IncomingFileRx::Streaming { tx, metadata, written, .. } = file_rx {
+                                            let next_written = written
+                                                .checked_add(remainder.len() as u64)
+                                                .filter(|&w| w <= metadata.original_size as u64)
+                                                .ok_or("Métadonnées de fichier incohérentes")?;
+                                            let sender = tx.as_ref().ok_or("Flux fichier fermé")?.clone();
+                                            transfer_io(&state, &context, &transfer_id, async move {
+                                                sender
+                                                    .send(StreamPiece::Data(remainder))
+                                                    .await
+                                                    .map_err(|_| "Écriture du fichier reçu interrompue".to_owned())
+                                            })
+                                            .await?;
+                                            *written = next_written;
+                                        }
                                     }
-                                    Err(e) => {
-                                        eprintln!("[TRANSFER] Receiver: DB insert error: {}", e);
-                                    }
+                                } else if let IncomingFileRx::Streaming { tx, metadata, written, .. } = file_rx {
+                                    let next_written = written
+                                        .checked_add(data.len() as u64)
+                                        .filter(|&w| w <= metadata.original_size as u64)
+                                        .ok_or("Métadonnées de fichier incohérentes")?;
+                                    let sender = tx.as_ref().ok_or("Flux fichier fermé")?.clone();
+                                    let payload = zeroize::Zeroizing::new(data.to_vec());
+                                    transfer_io(&state, &context, &transfer_id, async move {
+                                        sender
+                                            .send(StreamPiece::Data(payload))
+                                            .await
+                                            .map_err(|_| "Écriture du fichier reçu interrompue".to_owned())
+                                    })
+                                    .await?;
+                                    *written = next_written;
                                 }
                             }
-                            drop(db_guard);
-                        } else {
-                            complete_data.zeroize();
-                            eprintln!("[TRANSFER] Receiver: failed to parse DataChunk payload");
+                            IncomingItemRx::Note(note_rx) => {
+                                let transition = if let IncomingNoteRx::Header(hdr) = note_rx {
+                                    hdr.extend_from_slice(&data);
+                                    if hdr.len() >= 8 && !hdr.starts_with(crate::commands::notes::NOTE_WIRE_MAGIC) {
+                                        return Err("Le contenu ne correspond pas à l’offre de transfert".into());
+                                    }
+                                    if hdr.len() >= 12 {
+                                        let json_len = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+                                        if json_len == 0 || json_len > crate::commands::notes::MAX_BODY_JSON_BYTES {
+                                            return Err("Métadonnées de note trop volumineuses ou tronquées".into());
+                                        }
+                                        if hdr.len() >= 12 + json_len {
+                                            let metadata = crate::commands::notes::parse_portable_note_meta(&hdr[12..12 + json_len])?;
+                                            let remainder = zeroize::Zeroizing::new(hdr[12 + json_len..].to_vec());
+                                            Some((metadata, remainder))
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+
+                                if let Some((metadata, remainder)) = transition {
+                                    if let Some(att_name) = metadata.attachment_name.clone() {
+                                        let files_dir = crate::commands::files::files_dir(&state).await?;
+                                        let worker_key = vault_key.use_key(|b| Ok::<_, String>(crate::secure_key::SecureKey::from_slice(b)))?;
+                                        let cancel = crate::sync_blobs::CancelWork::new();
+                                        let flag = cancel.0.clone();
+                                        let (tx, rx) = tokio::sync::mpsc::channel::<StreamPiece>(2);
+                                        let worker = tokio::task::spawn_blocking(move || {
+                                            let mut reader = ChannelReader::new(rx);
+                                            crate::commands::notes::prepare_file_cancellable(
+                                                &files_dir,
+                                                &worker_key,
+                                                att_name,
+                                                &mut reader,
+                                                Some(flag),
+                                            )
+                                        });
+                                        *note_rx = IncomingNoteRx::StreamingAttachment {
+                                            _cancel: cancel,
+                                            tx: Some(tx),
+                                            worker,
+                                            metadata,
+                                            written: 0,
+                                        };
+                                        if !remainder.is_empty() {
+                                            if let IncomingNoteRx::StreamingAttachment { tx, metadata, written, .. } = note_rx {
+                                                let next_written = written
+                                                    .checked_add(remainder.len() as u64)
+                                                    .filter(|&w| w <= metadata.attachment_size)
+                                                    .ok_or("Pièce jointe de note incohérente")?;
+                                                let sender = tx.as_ref().ok_or("Flux pièce jointe fermé")?.clone();
+                                                transfer_io(&state, &context, &transfer_id, async move {
+                                                    sender
+                                                        .send(StreamPiece::Data(remainder))
+                                                        .await
+                                                        .map_err(|_| "Écriture de la pièce jointe interrompue".to_owned())
+                                                })
+                                                .await?;
+                                                *written = next_written;
+                                            }
+                                        }
+                                    } else {
+                                        if !remainder.is_empty() {
+                                            return Err("Pièce jointe de note incohérente".into());
+                                        }
+                                        *note_rx = IncomingNoteRx::ReadyWithoutAttachment { metadata };
+                                    }
+                                } else if let IncomingNoteRx::StreamingAttachment { tx, metadata, written, .. } = note_rx {
+                                    let next_written = written
+                                        .checked_add(data.len() as u64)
+                                        .filter(|&w| w <= metadata.attachment_size)
+                                        .ok_or("Pièce jointe de note incohérente")?;
+                                    let sender = tx.as_ref().ok_or("Flux pièce jointe fermé")?.clone();
+                                    let payload = zeroize::Zeroizing::new(data.to_vec());
+                                    transfer_io(&state, &context, &transfer_id, async move {
+                                        sender
+                                            .send(StreamPiece::Data(payload))
+                                            .await
+                                            .map_err(|_| "Écriture de la pièce jointe interrompue".to_owned())
+                                    })
+                                    .await?;
+                                    *written = next_written;
+                                } else if matches!(note_rx, IncomingNoteRx::ReadyWithoutAttachment { .. }) {
+                                    return Err("Pièce jointe de note incohérente".into());
+                                }
+                            }
                         }
 
+                        if is_last_chunk {
+                            next_chunk = 0;
+                            item_accumulated_bytes = 0;
+                            if crate::security_monitor::get_security_monitor().is_readonly().await {
+                                return Err("Le coffre est en lecture seule".into());
                             }
-                        if received_count != item_index + 1 {
-                            return Err("L’élément reçu n’a pas été enregistré".into());
+                            let finished_item = active_item.take().ok_or("État de réception absent")?;
+                            match finished_item {
+                                IncomingItemRx::Password(mut complete_data) => {
+                                    let payload: TransferPasswordPayload =
+                                        serde_json::from_slice(&complete_data)
+                                            .map_err(|_| "Mot de passe reçu invalide".to_owned())?;
+                                    complete_data.zeroize();
+                                    let db_guard = state.db.lock().await;
+                                    let db = db_guard.as_ref().ok_or("Base de données indisponible")?;
+                                    let pw_id = crate::commands::passwords::insert_password(db, &vault_key, user_id, &payload).await?;
+                                    received_count += 1;
+                                    let _ = db.log_action(user_id, "TRANSFER_RECEIVE", "password", Some(pw_id)).await;
+                                }
+                                IncomingItemRx::File(file_rx) => match file_rx {
+                                    IncomingFileRx::Header(_) => {
+                                        return Err("Métadonnées de fichier tronquées".into());
+                                    }
+                                    IncomingFileRx::Streaming { _cancel, mut tx, worker, metadata, output_path, written } => {
+                                        if written != metadata.original_size as u64 {
+                                            return Err("Métadonnées de fichier incohérentes".into());
+                                        }
+                                        if let Some(sender) = tx.take() {
+                                            transfer_io(&state, &context, &transfer_id, async move {
+                                                sender
+                                                    .send(StreamPiece::End)
+                                                    .await
+                                                    .map_err(|_| "Finalisation du fichier interrompue".to_owned())
+                                            })
+                                            .await?;
+                                        }
+                                        let ((bytes_encrypted, computed_blake3), staged) =
+                                            transfer_io(&state, &context, &transfer_id, async move {
+                                                worker.await.map_err(|e| format!("Thread fichier: {e}"))?
+                                            })
+                                            .await?;
+                                        drop(_cancel);
+                                        if bytes_encrypted != metadata.original_size as u64 {
+                                            return Err("Taille de fichier reçu incohérente".into());
+                                        }
+                                        if let Some(expected_hash) = metadata.integrity_hash.as_deref().filter(|h| !h.is_empty()) {
+                                            let matches = expected_hash.len() == computed_blake3.len()
+                                                && bool::from(subtle::ConstantTimeEq::ct_eq(
+                                                    computed_blake3.as_bytes(),
+                                                    expected_hash.as_bytes(),
+                                                ));
+                                            if !matches {
+                                                return Err("Contrôle d’intégrité global du fichier en échec".into());
+                                            }
+                                        }
+                                        if crate::security_monitor::get_security_monitor().is_readonly().await {
+                                            return Err("Le coffre est en lecture seule".into());
+                                        }
+                                        staged.publish(&output_path)?;
+                                        let output_path_str = output_path
+                                            .to_str()
+                                            .ok_or_else(|| "Chemin sortie invalide".to_string())?;
+                                        let effective_hash = metadata
+                                            .integrity_hash
+                                            .as_deref()
+                                            .filter(|h| !h.is_empty())
+                                            .unwrap_or(&computed_blake3);
+                                        let db_guard = state.db.lock().await;
+                                        let db = db_guard.as_ref().ok_or("Base de données indisponible")?;
+                                        let sf_id = crate::file_catalog::create(
+                                            db,
+                                            &vault_key,
+                                            user_id,
+                                            &metadata.filename,
+                                            output_path_str,
+                                            metadata.original_size,
+                                            metadata.mime_type.as_deref(),
+                                            Some(effective_hash),
+                                        )
+                                        .await
+                                        .map_err(|e| {
+                                            let _ = std::fs::remove_file(&output_path);
+                                            e
+                                        })?;
+                                        received_count += 1;
+                                        let _ = db.log_action(user_id, "TRANSFER_RECEIVE", "file", Some(sf_id)).await;
+                                    }
+                                },
+                                IncomingItemRx::Note(note_rx) => {
+                                    let (metadata, prepared) = match note_rx {
+                                        IncomingNoteRx::Header(_) => {
+                                            return Err("Format de transfert Notes invalide".into());
+                                        }
+                                        IncomingNoteRx::ReadyWithoutAttachment { metadata } => (metadata, None),
+                                        IncomingNoteRx::StreamingAttachment { _cancel, mut tx, worker, metadata, written } => {
+                                            if written != metadata.attachment_size {
+                                                return Err("Pièce jointe de note incohérente".into());
+                                            }
+                                            if let Some(sender) = tx.take() {
+                                                transfer_io(&state, &context, &transfer_id, async move {
+                                                    sender
+                                                        .send(StreamPiece::End)
+                                                        .await
+                                                        .map_err(|_| "Finalisation de la pièce jointe interrompue".to_owned())
+                                                })
+                                                .await?;
+                                            }
+                                            let prepared = transfer_io(&state, &context, &transfer_id, async move {
+                                                worker.await.map_err(|e| format!("Thread pièce jointe: {e}"))?
+                                            })
+                                            .await?;
+                                            drop(_cancel);
+                                            if prepared.size as u64 != metadata.attachment_size {
+                                                return Err("Taille de pièce jointe reçue incohérente".into());
+                                            }
+                                            (metadata, Some(prepared))
+                                        }
+                                    };
+                                    if crate::security_monitor::get_security_monitor().is_readonly().await {
+                                        return Err("Le coffre est en lecture seule".into());
+                                    }
+                                    let note_req = crate::commands::notes::SaveNoteRequest {
+                                        id: None,
+                                        revision: None,
+                                        title: metadata.title.clone(),
+                                        body: metadata.body.clone(),
+                                        attachment_file_id: None,
+                                        attachment_path: None,
+                                        attachment_name: None,
+                                        attachment_data: None,
+                                    };
+                                    let guard = state.db.lock().await;
+                                    let db = guard.as_ref().ok_or("Base indisponible")?;
+                                    crate::commands::notes::save_with_file(
+                                        &state,
+                                        db,
+                                        &vault_key,
+                                        user_id,
+                                        &note_req,
+                                        prepared,
+                                    )
+                                    .await?;
+                                    received_count += 1;
+                                }
+                            }
+                            if received_count != item_index + 1 {
+                                return Err("L’élément reçu n’a pas été enregistré".into());
+                            }
+                            final_item_received = is_last;
+                            let ack = TransferMessage::Ack { item_index, integrity_ok: true };
+                            transfer_io(&state, &context, &transfer_id, secure_session.send_message(&mut stream, &ack)).await?;
                         }
-                        final_item_received = is_last;
-                        let ack = TransferMessage::Ack { item_index, integrity_ok: true };
-                        secure_session.send_message(&mut stream, &ack).await?;
-                        } // end is_last_chunk
 
                         if is_last {
                             let tm_guard2 = state.transfer_manager.lock().await;
@@ -1259,7 +1877,7 @@ pub async fn transfer_confirm_and_execute(
                         }
                     }
                     Ok(TransferMessage::TransferComplete) => {
-                        if !final_item_received || !chunk_accumulator.is_empty() || received_count as usize != expected_items.len() {
+                        if !final_item_received || active_item.is_some() || received_count as usize != expected_items.len() {
                             return Err("Fin du transfert prématurée".into());
                         }
                         let tm_guard2 = state.transfer_manager.lock().await;
@@ -1268,6 +1886,8 @@ pub async fn transfer_confirm_and_execute(
                                 info.state = TransferState::Completed;
                             }
                         }
+                        drop(tm_guard2);
+                        transfer_io(&state, &context, &transfer_id, secure_session.send_message(&mut stream, &TransferMessage::TransferCompleteAck)).await?;
                         eprintln!("[TRANSFER] Receiver: transfer complete — {} items stored", received_count);
                         break;
                     }
@@ -1283,7 +1903,14 @@ pub async fn transfer_confirm_and_execute(
                     Err(e) => return Err(format!("Transfert interrompu : {e}")),
                     _ => return Err("Message inattendu pendant le transfert".into()),
                 }
+                }
+                Ok(())
             }
+            .await;
+            if let Some(unfinished) = active_item.take() {
+                unfinished.abort_and_join().await;
+            }
+            rx_loop_res?;
 
             // Final audit log for the whole receive operation
             let db_guard = state.db.lock().await;
@@ -1295,7 +1922,7 @@ pub async fn transfer_confirm_and_execute(
             // === SENDER: wait for confirmation, send actual data from vault ===
 
             // Wait for receiver's safety number confirmation
-            let confirm_msg = secure_session.recv_message(&mut stream).await?;
+            let confirm_msg = transfer_io(&state, &context, &transfer_id, secure_session.recv_message(&mut stream)).await?;
             match confirm_msg {
                 TransferMessage::SafetyNumberConfirm { confirmed: true } => {}
                 TransferMessage::SafetyNumberConfirm { confirmed: false } => {
@@ -1305,7 +1932,7 @@ pub async fn transfer_confirm_and_execute(
             }
 
             // Wait for transfer accept
-            let accept_msg = secure_session.recv_message(&mut stream).await?;
+            let accept_msg = transfer_io(&state, &context, &transfer_id, secure_session.recv_message(&mut stream)).await?;
             match accept_msg {
                 TransferMessage::TransferAccept { accepted: true } => {}
                 TransferMessage::TransferAccept { accepted: false } => {
@@ -1327,40 +1954,16 @@ pub async fn transfer_confirm_and_execute(
                 .map_err(|e| format!("Erreur récupération clé vault: {}", e))?;
 
             let mut sent_count = 0u32;
+            let mut bytes_sent_so_far = 0u64;
 
             if item_type == "passwords" {
                 let db_guard = state.db.lock().await;
                 let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
 
                 for (idx, pw_id) in item_ids.iter().enumerate() {
-                    if let Ok(Some(pw)) = db.get_password(*pw_id, user_id).await {
-                        // Decrypt ALL sensitive fields with contextual AAD verification
-                        let decrypted_title = decrypt_field_secure(&pw.title, &vault_key, user_id, "passwords", "title")
-                            .unwrap_or_else(|_| pw.title.clone());
-                        let decrypted_password = decrypt_field_secure(&pw.password, &vault_key, user_id, "passwords", "password")
-                            .unwrap_or_else(|_| pw.password.clone());
-                        let decrypted_username = pw.username.as_ref()
-                            .and_then(|u| decrypt_field_secure(u, &vault_key, user_id, "passwords", "username").ok());
-                        let decrypted_url = pw.url.as_ref()
-                            .and_then(|u| decrypt_field_secure(u, &vault_key, user_id, "passwords", "url").ok());
-                        let decrypted_notes = pw.notes.as_ref()
-                            .and_then(|n| decrypt_field_secure(n, &vault_key, user_id, "passwords", "notes").ok());
-                        let decrypted_category = pw.category.as_ref()
-                            .and_then(|c| decrypt_field_secure(c, &vault_key, user_id, "passwords", "category").ok());
+                    if db.get_password(*pw_id, user_id).await.map_err(|_| "Lecture du mot de passe impossible")?.is_some() {
+                        let mut data = pack_password(db, &vault_key, user_id, *pw_id).await?;
 
-                        let payload = TransferPasswordPayload {
-                            title: decrypted_title,
-                            username: decrypted_username,
-                            password: decrypted_password,
-                            url: decrypted_url,
-                            notes: decrypted_notes,
-                            category: decrypted_category,
-                        };
-
-                        let mut data = serde_json::to_vec(&payload)
-                            .map_err(|e| format!("Sérialisation: {}", e))?;
-
-                        // Stream: split large payloads into multiple chunks
                         let num_chunks = (data.len() + CHUNK_DATA_SIZE - 1) / CHUNK_DATA_SIZE;
                         let is_last_item = idx == item_ids.len() - 1;
 
@@ -1372,134 +1975,244 @@ pub async fn transfer_confirm_and_execute(
                             let integrity_hash = hex::encode(secure_vault_crypto::blake3_hash(chunk_data));
                             let is_last_chunk = ci == num_chunks - 1;
 
-                            let chunk = TransferMessage::DataChunk {
+                            let chunk = SensitiveMessage(TransferMessage::DataChunk {
                                 item_index: idx as u32,
                                 chunk_index: ci as u32,
                                 data: chunk_data.to_vec(),
                                 is_last: is_last_chunk && is_last_item,
                                 integrity_hash,
                                 is_last_chunk,
-                            };
-                            secure_session.send_message(&mut stream, &chunk).await?;
+                            });
+                            transfer_io(&state, &context, &transfer_id, secure_session.send_message(&mut stream, &chunk.0)).await?;
+                            bytes_sent_so_far = bytes_sent_so_far.saturating_add(chunk_data.len() as u64);
                         }
-                        // Zeroize plaintext JSON buffer (defense in depth)
                         data.zeroize();
 
-                        // Wait for ACK (one per item, after all chunks sent)
-                        match secure_session.recv_message(&mut stream).await {
+                        match transfer_io(&state, &context, &transfer_id, secure_session.recv_message(&mut stream)).await {
                             Ok(TransferMessage::Ack { integrity_ok: true, item_index }) if item_index == idx as u32 => {
                                 sent_count += 1;
-                                // EXP-009: Ne pas logger les titres en production
-                                #[cfg(debug_assertions)]
-                                eprintln!("[TRANSFER] Sender: sent password '{}' ({}/{}, {} chunk(s))", pw.title, idx + 1, item_ids.len(), num_chunks);
-                                #[cfg(not(debug_assertions))]
                                 eprintln!("[TRANSFER] Sender: sent item {}/{} ({} chunk(s))", idx + 1, item_ids.len(), num_chunks);
                             }
                             _ => return Err("Le pair n’a pas confirmé l’enregistrement du mot de passe".into()),
                         }
 
-                        // Log each item sent
                         let _ = db.log_action(user_id, "TRANSFER_SEND", "password", Some(*pw_id)).await;
                     }
                 }
                 drop(db_guard);
             } else if item_type == "notes" {
-                let guard = state.db.lock().await;
-                let db = guard.as_ref().ok_or("Base indisponible")?;
-                for (index, id) in item_ids.iter().enumerate() {
-                    let data = crate::commands::notes::pack_note(&state, db, &vault_key, user_id, *id).await?;
-                    let count = data.len().div_ceil(CHUNK_DATA_SIZE);
-                    for (chunk_index, bytes) in data.chunks(CHUNK_DATA_SIZE).enumerate() {
-                        let chunk = TransferMessage::DataChunk { item_index: index as u32, chunk_index: chunk_index as u32,
-                            data: bytes.to_vec(), is_last: index + 1 == item_ids.len() && chunk_index + 1 == count,
-                            integrity_hash: hex::encode(secure_vault_crypto::blake3_hash(bytes)), is_last_chunk: chunk_index + 1 == count };
-                        secure_session.send_message(&mut stream, &chunk).await?;
+                let mut total_offer_bytes = 0u64;
+                {
+                    let guard = state.db.lock().await;
+                    let db = guard.as_ref().ok_or("Base indisponible")?;
+                    for id in &item_ids {
+                        let detail = crate::commands::notes::read_detail(&state, db, &vault_key, user_id, *id).await?;
+                        total_offer_bytes = total_offer_bytes
+                            .saturating_add(detail.body.len() as u64)
+                            .saturating_add(detail.attachment.as_ref().map_or(0, |f| f.file_size.max(0) as u64));
                     }
-                    match secure_session.recv_message(&mut stream).await? {
+                }
+                for (index, id) in item_ids.iter().enumerate() {
+                    let is_last_item = index + 1 == item_ids.len();
+                    let (header, att_source) = {
+                        let guard = state.db.lock().await;
+                        let db = guard.as_ref().ok_or("Base indisponible")?;
+                        let detail = crate::commands::notes::read_detail(&state, db, &vault_key, user_id, *id).await?;
+                        let header = crate::commands::notes::encode_portable_note_header(&detail)?;
+                        let att_source = if let Some(att) = detail.attachment.as_ref() {
+                            let file = db
+                                .get_secure_file(att.id, user_id)
+                                .await
+                                .map_err(|e| e.to_string())?
+                                .ok_or("Pièce jointe absente")?;
+                            let path = crate::commands::files::encrypted_file_path(&state, &file.file_path).await?;
+                            Some((file, path, att.blob_hash.clone(), att.file_size))
+                        } else {
+                            None
+                        };
+                        (header, att_source)
+                    };
+                    let cancel = crate::sync_blobs::CancelWork::new();
+                    let flag = cancel.0.clone();
+                    let (tx, rx) = tokio::sync::mpsc::channel::<StreamPiece>(2);
+                    let worker_key = vault_key.use_key(|b| Ok::<_, String>(crate::secure_key::SecureKey::from_slice(b)))?;
+                    let producer = tokio::task::spawn_blocking(move || {
+                        let outcome: Result<(), String> = (|| {
+                            let mut writer = ChunkingChannelWriter::new(tx.clone(), flag);
+                            std::io::Write::write_all(&mut writer, &header).map_err(|e| e.to_string())?;
+                            drop(header);
+                            if let Some((file, path, blob_hash, expected_size)) = att_source {
+                                struct CountingWriter<'a, W> {
+                                    inner: &'a mut W,
+                                    count: u64,
+                                }
+                                impl<W: std::io::Write> std::io::Write for CountingWriter<'_, W> {
+                                    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                                        let n = self.inner.write(buf)?;
+                                        self.count = self.count.saturating_add(n as u64);
+                                        Ok(n)
+                                    }
+                                    fn flush(&mut self) -> std::io::Result<()> {
+                                        self.inner.flush()
+                                    }
+                                }
+                                let mut counting = CountingWriter { inner: &mut writer, count: 0 };
+                                crate::file_catalog::decrypt_verified_note_into(
+                                    &file,
+                                    &path,
+                                    &worker_key,
+                                    &mut counting,
+                                    &blob_hash,
+                                )?;
+                                if i64::try_from(counting.count).ok() != Some(expected_size) {
+                                    return Err("Taille de pièce jointe incohérente".into());
+                                }
+                            }
+                            writer.finish()
+                        })();
+                        if let Err(err) = outcome {
+                            let _ = tx.blocking_send(StreamPiece::Error(err));
+                        }
+                    });
+                    let send_res = send_stream_from_rx(
+                        &state,
+                        &context,
+                        &transfer_id,
+                        &mut stream,
+                        &mut secure_session,
+                        rx,
+                        index as u32,
+                        is_last_item,
+                        &mut bytes_sent_so_far,
+                        total_offer_bytes,
+                    )
+                    .await;
+                    drop(cancel);
+                    let join_res = producer.await.map_err(|e| format!("Producteur note: {e}"));
+                    let _num_chunks = send_res?;
+                    join_res?;
+                    match transfer_io(&state, &context, &transfer_id, secure_session.recv_message(&mut stream)).await? {
                         TransferMessage::Ack { item_index, integrity_ok: true } if item_index == index as u32 => sent_count += 1,
                         _ => return Err("La note n’a pas été enregistrée par le destinataire".into()),
                     }
                 }
             } else if item_type == "files" {
-                // === FILE TRANSFER: déchiffre le fichier local, envoie en chunks plaintext ===
-                let db_guard = state.db.lock().await;
-                let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
+                // === FILE TRANSFER: streaming SENC v2 decrypt -> bounded channel -> SecureSession ===
+                let mut total_offer_bytes = 0u64;
+                {
+                    let db_guard = state.db.lock().await;
+                    let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
+                    for file_id in &item_ids {
+                        if let Ok(Some(f)) = db.get_secure_file(*file_id, user_id).await {
+                            if f.file_size < 0 || (f.file_size as u64) > crate::file_catalog::MAX_STREAM_PLAINTEXT_BYTES {
+                                return Err("Taille de fichier invalide pour le transfert".into());
+                            }
+                            total_offer_bytes = total_offer_bytes.saturating_add(f.file_size as u64);
+                        }
+                    }
+                }
 
                 for (idx, file_id) in item_ids.iter().enumerate() {
-                    if let Ok(Some(file)) = db.get_secure_file(*file_id, user_id).await {
-                        let is_last_item = idx == item_ids.len() - 1;
+                    let is_last_item = idx == item_ids.len() - 1;
+                    let prepared_source = {
+                        let db_guard = state.db.lock().await;
+                        let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
+                        match db.get_secure_file(*file_id, user_id).await.map_err(|e| e.to_string())? {
+                            Some(file) => {
+                                if file.file_size < 0 || (file.file_size as u64) > crate::file_catalog::MAX_STREAM_PLAINTEXT_BYTES {
+                                    return Err("Taille de fichier invalide pour le transfert".into());
+                                }
+                                let decrypted_filename = crate::file_catalog::read_metadata(&file, &vault_key)?.filename;
+                                let file_path = crate::commands::files::encrypted_file_path(&state, &file.file_path).await?;
+                                Some((file, decrypted_filename, file_path))
+                            }
+                            None => None,
+                        }
+                    };
 
-                        // Déchiffrer le nom du fichier pour le transmettre
-                        let decrypted_filename = decrypt_data_secure(&file.filename, &vault_key)
-                            .unwrap_or_else(|_| file.filename.clone());
-
-                        // Envoyer les métadonnées en tant que premier chunk (chunk_index=0, is_last_chunk=false si > 0 octets)
+                    if let Some((file, decrypted_filename, file_path)) = prepared_source {
+                        let expected_size = file.file_size;
                         let metadata = TransferFileMetadata {
                             filename: decrypted_filename,
-                            original_size: file.file_size,
+                            original_size: expected_size,
                             mime_type: file.mime_type.clone(),
                             integrity_hash: file.integrity_hash.clone(),
                         };
-                        let meta_json = serde_json::to_vec(&metadata)
-                            .map_err(|e| format!("Sérialisation metadata: {}", e))?;
-
-                        // Déchiffrer le fichier en mémoire
-                        if file.file_size < 0 || file.file_size as usize > MAX_TRANSFER_ITEM_BYTES {
-                            return Err("Les transferts acceptent des fichiers de 32 Mio maximum".into());
+                        let meta_json = zeroize::Zeroizing::new(
+                            serde_json::to_vec(&metadata).map_err(|e| format!("Sérialisation metadata: {e}"))?,
+                        );
+                        if meta_json.len() > MAX_TRANSFER_METADATA_BYTES {
+                            return Err("Métadonnées de fichier trop volumineuses".into());
                         }
-                        let file_path = crate::commands::files::encrypted_file_path(&state, &file.file_path).await?;
-                        let key_copy = vault_key.to_vec();
-                        let plaintext_data = tokio::task::spawn_blocking(move || {
-                            let key = crate::secure_key::SecureKey::from_slice(&key_copy);
-                            let mut output = LimitedTransferBuffer::default();
-                            crate::commands::files::decrypt_into(&file_path, &key, &mut output)?;
-                            Ok::<_, String>(output.bytes)
-                        }).await.map_err(|e| e.to_string())??;
-
-                        // Construire le flux de données: [metadata_json] + [plaintext_file_bytes]
-                        // Préfixer la metadata par sa taille (4 octets LE) pour que le receiver puisse la séparer
                         let meta_len = (meta_json.len() as u32).to_le_bytes();
-                        let mut data = zeroize::Zeroizing::new(Vec::with_capacity(4 + meta_json.len() + plaintext_data.len()));
-                        data.extend_from_slice(&meta_len);
-                        data.extend_from_slice(&meta_json);
-                        data.extend_from_slice(&plaintext_data);
-                        // Zeroize plaintext dès qu'il est copié dans data
-                        drop(plaintext_data);
 
-                        let num_chunks = (data.len() + CHUNK_DATA_SIZE - 1) / CHUNK_DATA_SIZE;
+                        let cancel = crate::sync_blobs::CancelWork::new();
+                        let flag = cancel.0.clone();
+                        let (tx, rx) = tokio::sync::mpsc::channel::<StreamPiece>(2);
+                        let worker_key = vault_key.use_key(|b| Ok::<_, String>(crate::secure_key::SecureKey::from_slice(b)))?;
+                        let producer = tokio::task::spawn_blocking(move || {
+                            let outcome: Result<(), String> = (|| {
+                                struct CountingWriter<'a, W> {
+                                    inner: &'a mut W,
+                                    count: u64,
+                                }
+                                impl<W: std::io::Write> std::io::Write for CountingWriter<'_, W> {
+                                    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                                        let n = self.inner.write(buf)?;
+                                        self.count = self.count.saturating_add(n as u64);
+                                        Ok(n)
+                                    }
+                                    fn flush(&mut self) -> std::io::Result<()> {
+                                        self.inner.flush()
+                                    }
+                                }
+                                let mut writer = ChunkingChannelWriter::new(tx.clone(), flag);
+                                std::io::Write::write_all(&mut writer, &meta_len).map_err(|e| e.to_string())?;
+                                std::io::Write::write_all(&mut writer, &meta_json).map_err(|e| e.to_string())?;
+                                drop(meta_json);
+                                let mut counting = CountingWriter { inner: &mut writer, count: 0 };
+                                crate::file_catalog::decrypt_into(&file, &file_path, &worker_key, &mut counting)?;
+                                if i64::try_from(counting.count).ok() != Some(expected_size) {
+                                    return Err("Taille du fichier déchiffré incohérente".into());
+                                }
+                                writer.finish()
+                            })();
+                            if let Err(err) = outcome {
+                                let _ = tx.blocking_send(StreamPiece::Error(err));
+                            }
+                        });
 
-                        for ci in 0..num_chunks {
-                            let start = ci * CHUNK_DATA_SIZE;
-                            let end = ((ci + 1) * CHUNK_DATA_SIZE).min(data.len());
-                            let chunk_data = &data[start..end];
+                        let send_res = send_stream_from_rx(
+                            &state,
+                            &context,
+                            &transfer_id,
+                            &mut stream,
+                            &mut secure_session,
+                            rx,
+                            idx as u32,
+                            is_last_item,
+                            &mut bytes_sent_so_far,
+                            total_offer_bytes,
+                        )
+                        .await;
+                        drop(cancel);
+                        let join_res = producer.await.map_err(|e| format!("Producteur fichier: {e}"));
+                        let num_chunks = send_res?;
+                        join_res?;
 
-                            let integrity_hash = hex::encode(secure_vault_crypto::blake3_hash(chunk_data));
-                            let is_last_chunk = ci == num_chunks - 1;
-
-                            let chunk = TransferMessage::DataChunk {
-                                item_index: idx as u32,
-                                chunk_index: ci as u32,
-                                data: chunk_data.to_vec(),
-                                is_last: is_last_chunk && is_last_item,
-                                integrity_hash,
-                                is_last_chunk,
-                            };
-                            secure_session.send_message(&mut stream, &chunk).await?;
-                        }
-                        data.zeroize();
-
-                        // Wait for ACK
-                        match secure_session.recv_message(&mut stream).await {
+                        match transfer_io(&state, &context, &transfer_id, secure_session.recv_message(&mut stream)).await {
                             Ok(TransferMessage::Ack { integrity_ok: true, item_index }) if item_index == idx as u32 => {
                                 sent_count += 1;
                                 eprintln!("[TRANSFER] Sender: sent file {}/{} ({} chunk(s))", idx + 1, item_ids.len(), num_chunks);
                             }
                             _ => return Err("Le pair n’a pas confirmé l’enregistrement du fichier".into()),
                         }
-                        let _ = db.log_action(user_id, "TRANSFER_SEND", "file", Some(*file_id)).await;
+                        let db_guard = state.db.lock().await;
+                        if let Some(db) = db_guard.as_ref() {
+                            let _ = db.log_action(user_id, "TRANSFER_SEND", "file", Some(*file_id)).await;
+                        }
                     }
                 }
-                drop(db_guard);
             }
 
             if sent_count == 0 || sent_count as usize != item_ids.len() {
@@ -1507,7 +2220,10 @@ pub async fn transfer_confirm_and_execute(
             }
             // Send TransferComplete
             let complete = TransferMessage::TransferComplete;
-            secure_session.send_message(&mut stream, &complete).await?;
+            transfer_io(&state, &context, &transfer_id, secure_session.send_message(&mut stream, &complete)).await?;
+            if !matches!(transfer_io(&state, &context, &transfer_id, secure_session.recv_message(&mut stream)).await?, TransferMessage::TransferCompleteAck) {
+                return Err("Le destinataire n’a pas confirmé la fin complète du transfert".into());
+            }
 
             let tm_guard3 = state.transfer_manager.lock().await;
             if let Some(tm3) = tm_guard3.as_ref() {
@@ -1527,6 +2243,9 @@ pub async fn transfer_confirm_and_execute(
         }
     }
 
+    Ok(true)
+    }.await;
+
     // Cleanup
     let tm_guard4 = state.transfer_manager.lock().await;
     if let Some(tm4) = tm_guard4.as_ref() {
@@ -1535,7 +2254,14 @@ pub async fn transfer_confirm_and_execute(
         tm4.incoming_items.lock().await.remove(&transfer_id);
     }
 
-    Ok(true)
+    if let Err(error) = &result {
+        if let Some(tm) = tm_guard4.as_ref() {
+            if let Some(info) = tm.active_transfers.lock().await.get_mut(&transfer_id) {
+                info.state = TransferState::Failed { reason: error.clone() };
+            }
+        }
+    }
+    result
 }
 
 /// C4 : Scan le réseau local pour trouver des pairs
@@ -1678,6 +2404,14 @@ pub async fn transfer_set_visibility(
     state: tauri::State<'_, crate::AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<bool, String> {
+    transfer_set_visibility_service(visible, state.inner(), context).await
+}
+
+pub(crate) async fn transfer_set_visibility_service(
+    visible: bool,
+    state: &crate::AppState,
+    context: crate::vault::VaultContext,
+) -> Result<bool, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
     // Vérifier le mode isolation réseau
     if *state.isolation_mode.lock().await {
@@ -1690,9 +2424,7 @@ pub async fn transfer_set_visibility(
 
     if visible {
         tm.discovery.start_mdns_discovery().await?;
-        if let Err(error) = tm.start_registry_sync(&state).await {
-            eprintln!("[SYNC] Synchronisation indisponible : {error}");
-        }
+        tm.start_registry_sync(&state).await?;
         *tm.visible.lock().await = true;
     } else {
         *tm.visible.lock().await = false;
@@ -1706,6 +2438,13 @@ pub async fn transfer_set_visibility(
 #[tauri::command]
 pub async fn transfer_get_visibility(
     state: tauri::State<'_, crate::AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<bool, String> {
+    transfer_get_visibility_service(state.inner(), context).await
+}
+
+pub(crate) async fn transfer_get_visibility_service(
+    state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<bool, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -1735,6 +2474,13 @@ pub struct SyncSettings {
 #[tauri::command]
 pub async fn transfer_get_sync_settings(
     state: tauri::State<'_, crate::AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<SyncSettings, String> {
+    transfer_get_sync_settings_service(state.inner(), context).await
+}
+
+pub(crate) async fn transfer_get_sync_settings_service(
+    state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<SyncSettings, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -1770,6 +2516,14 @@ pub async fn transfer_get_sync_settings(
 pub async fn transfer_set_sync_enabled(
     enabled: bool,
     state: tauri::State<'_, crate::AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<bool, String> {
+    transfer_set_sync_enabled_service(enabled, state.inner(), context).await
+}
+
+pub(crate) async fn transfer_set_sync_enabled_service(
+    enabled: bool,
+    state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<bool, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -1811,6 +2565,14 @@ pub async fn transfer_remove_sync_device(
     state: tauri::State<'_, crate::AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<bool, String> {
+    transfer_remove_sync_device_service(verifying_key, state.inner(), context).await
+}
+
+pub(crate) async fn transfer_remove_sync_device_service(
+    verifying_key: String,
+    state: &crate::AppState,
+    context: crate::vault::VaultContext,
+) -> Result<bool, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
     crate::validate_session(&state).await?;
 
@@ -1818,7 +2580,9 @@ pub async fn transfer_remove_sync_device(
     let tm = tm_guard.as_ref().ok_or("Module de transfert non initialisé")?;
     let mut store = tm.trust_store.lock().await;
 
-    store.remove_sync_device(&verifying_key)
+    let removed=store.remove_sync_device(&verifying_key)?;drop(store);
+    if let Some(db)=state.db.lock().await.as_ref(){sqlx::query("DELETE FROM sync_content_peers WHERE verifying_key=?").bind(&verifying_key).execute(&db.pool).await.map_err(crate::sync_journal::sql)?;}
+    Ok(removed)
 }
 
 // ─────────────────────────────────────────────────────────
@@ -1851,6 +2615,14 @@ pub struct SyncPairingResult {
 pub async fn transfer_start_sync_pairing(
     cross_network: bool,
     state: tauri::State<'_, crate::AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<SyncPairingOffer, String> {
+    transfer_start_sync_pairing_service(cross_network, state.inner(), context).await
+}
+
+pub(crate) async fn transfer_start_sync_pairing_service(
+    cross_network: bool,
+    state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<SyncPairingOffer, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -2045,6 +2817,14 @@ pub async fn transfer_start_sync_pairing(
 pub async fn transfer_join_sync_pairing(
     wormhole_code: String,
     state: tauri::State<'_, crate::AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<SyncPairingResult, String> {
+    transfer_join_sync_pairing_service(wormhole_code, state.inner(), context).await
+}
+
+pub(crate) async fn transfer_join_sync_pairing_service(
+    wormhole_code: String,
+    state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<SyncPairingResult, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;

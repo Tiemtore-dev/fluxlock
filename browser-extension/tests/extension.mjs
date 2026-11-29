@@ -2,14 +2,14 @@
 // native host or touching personal browser data. Requires full Chromium/Brave.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const require = createRequire(import.meta.url)
 const { chromium } = require(process.env.FLUXLOCK_PLAYWRIGHT || 'playwright')
 const profile = await mkdtemp(path.join(tmpdir(), 'fluxlock-extension-test-'))
-const extension = fileURLToPath(new URL('../dist', import.meta.url))
+const extension = process.env.FLUXLOCK_EXTENSION_DIR || fileURLToPath(new URL('../dist', import.meta.url))
 let context
 try {
   context = await chromium.launchPersistentContext(profile, {
@@ -56,5 +56,28 @@ try {
     } finally { noise?.clear(); first.privateKey.fill(0); second.privateKey.fill(0); await resetIdentity() }
   })
   assert.deepEqual(result, { same: true, unpaired: true, privateLength: 64, handshakeLength: 1240, extractable: false, algorithm: 'AES-GCM', wrappedLength: 80, manifest: 3 })
+  await page.locator('#appearance').selectOption('dark')
+  await page.waitForFunction(() => document.documentElement.classList.contains('dark'))
+  await page.reload()
+  await page.waitForFunction(() => document.documentElement.classList.contains('dark'))
+  assert.equal(await page.locator('#appearance').inputValue(), 'dark')
+  if (process.env.FLUXLOCK_UI_OUTPUT) {
+    await mkdir(process.env.FLUXLOCK_UI_OUTPUT, { recursive: true })
+    await page.screenshot({ path: path.join(process.env.FLUXLOCK_UI_OUTPUT, 'mv3-dark.png'), fullPage: true })
+  }
+  await page.locator('#appearance').selectOption('light')
+  await page.waitForFunction(() => !document.documentElement.classList.contains('dark'))
+  await page.locator('#connection > summary').click()
+  await page.locator('#biometric').check()
+  await page.reload()
+  await page.locator('#connection > summary').click()
+  assert.equal(await page.locator('#biometric').isChecked(), true)
+  if (process.env.FLUXLOCK_UI_OUTPUT) await page.screenshot({ path: path.join(process.env.FLUXLOCK_UI_OUTPUT, 'mv3-preferences-light.png'), fullPage: true })
+  await page.locator('#appearance').selectOption('system')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.waitForFunction(() => document.documentElement.classList.contains('dark'))
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.waitForFunction(() => !document.documentElement.classList.contains('dark'))
+  console.log('Préférences du vrai paquet : clair/sombre persistants, suivi système et activation biométrique persistante vérifiés sans demande native.')
   console.log('Paquet MV3 chargé : worker réel, CSP/WASM, aléa Web Crypto et identité chiffrée sous clé IndexedDB non exportable vérifiés dans un profil jetable.')
 } finally { await context?.close(); await rm(profile, { recursive: true, force: true }) }

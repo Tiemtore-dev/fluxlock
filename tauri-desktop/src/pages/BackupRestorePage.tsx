@@ -61,7 +61,9 @@ export default function BackupRestorePage() {
     if (!masterPw) { toast('Mot de passe maître requis', 'error'); return }
     setLoading(true)
     try {
-      const r: CreateBackupResponse = await invoke('create_backup', { request: { master_password: masterPw } })
+      const pending = invoke<CreateBackupResponse>('create_backup', { request: { master_password: masterPw } })
+      setMasterPw('')
+      const r = await pending
       if (r.success) {
         let location = r.backup_path ?? null
         if (isAndroid && r.backup_path) {
@@ -80,7 +82,7 @@ export default function BackupRestorePage() {
       }
       else toast(r.message, 'error')
     } catch (e: any) { toast('Erreur : ' + e, 'error') }
-    finally { setLoading(false) }
+    finally { setMasterPw(''); setLoading(false) }
   }
 
   const closeRestore = () => {
@@ -98,11 +100,15 @@ export default function BackupRestorePage() {
     setRestoring(true)
     setRestoreError('')
     try {
-      const response: RestoreBackupResponse = await invoke('restore_backup', {
+      const pending = invoke<RestoreBackupResponse>('restore_backup', {
         request: { backup_path: restorePath, master_password: restorePw, current_password: currentPw },
       })
+      setRestorePw('')
+      setCurrentPw('')
+      const response = await pending
       if (response.success) {
-        closeRestore()
+        setShowRestore(false)
+        setRestorePath(null)
         toast(response.message, 'success')
         removeAndroidBiometricEnrollment(useAuthStore.getState().user?.username)
         await useAuthStore.getState().clearAuth()
@@ -111,27 +117,41 @@ export default function BackupRestorePage() {
       setRestoreError(response.message)
     } catch (error) {
       setRestoreError(String(error))
+    } finally {
+      setRestoring(false)
+      setRestorePw('')
+      setCurrentPw('')
     }
-    setRestoring(false)
-    setRestorePw('')
-    setCurrentPw('')
   }
 
-  // Android: the system picker returns content, not a path, so read it and hand it to the backend.
+  // Bound each browser read and IPC call; archive length has no fixed quota.
   const onAndroidFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = ''
-    if (!file) return
+    if (!file || loading || restoring) return
     const ensureCurrent = captureVaultContext()
-    if (file.size > 64 * 1024 * 1024) { toast('Sauvegarde trop volumineuse', 'error'); return }
+    let importId: string | null = null
+    setLoading(true)
     try {
-      const content = await file.text()
-      ensureCurrent()
-      const path: string = await invoke('import_backup_content', { content })
-      const meta: BackupMetadata = await invoke('get_backup_metadata', { request: { backup_path: path } })
+      importId = await invoke<string>('begin_backup_import')
+      let offset = 0
+      while (offset < file.size) {
+        const data = new Uint8Array(await file.slice(offset, offset + 65536).arrayBuffer())
+        ensureCurrent()
+        const next = await invoke<number>('append_backup_import', { importId, offset, data: Array.from(data) })
+        if (next !== offset + data.length) throw new Error('Import interrompu : position incohérente')
+        offset = next
+      }
+      const path = await invoke<string>('finish_backup_import', { importId, size: file.size })
+      importId = null
+      const meta = await invoke<BackupMetadata>('get_backup_metadata', { request: { backup_path: path } })
       setBackups(prev => [{ path, metadata: meta }, ...prev.filter(b => b.path !== path)])
       toast('Backup importé — vous pouvez le restaurer', 'success')
-    } catch (err: any) { toast('Erreur fichier : ' + err, 'error') }
+    } catch (err) { toast('Erreur fichier : ' + String(err), 'error') }
+    finally {
+      if (importId) await invoke('cancel_backup_import', { importId }).catch(() => {})
+      setLoading(false)
+    }
   }
 
   const selectCustom = async () => {
@@ -151,7 +171,7 @@ export default function BackupRestorePage() {
 
   return (
     <WorkspacePage title="Sauvegardes" description={`Créez une copie chiffrée du coffre « ${useAuthStore.getState().selectedVault?.name || 'Coffre'} ». Une restauration remplace uniquement son contenu.`}>
-      <div className="workspace-columns">
+      <div className="workspace-columns backup-columns">
         <form className="workspace-panel workspace-stack" onSubmit={createBackup}>
           <div>
             <h2>Créer une sauvegarde</h2>
@@ -169,7 +189,7 @@ export default function BackupRestorePage() {
             <p>Choisissez une archive. La restauration remplacera le contenu du coffre actuel après confirmation.</p>
           </div>
           <div className="workspace-actions">
-            <Button variant="secondary" icon={FolderOpen} onClick={selectCustom} disabled={restoring}>Ouvrir un fichier .svbackup</Button>
+            <Button variant="secondary" icon={FolderOpen} onClick={selectCustom} disabled={loading || restoring}>Ouvrir un fichier .svbackup</Button>
             <Button variant="ghost" icon={RefreshCw} onClick={searchBackups} loading={searching}>Actualiser</Button>
           </div>
           <input ref={fileInputRef} type="file" hidden onChange={onAndroidFilePicked} />

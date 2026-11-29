@@ -26,10 +26,12 @@
   },
   "productName": "FluXlock",
   "mainBinaryName": "FluXlock",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "identifier": "com.fluxlock.app",
   "plugins": {
     "updater": {
+      "requireSignedVersion": true,
+      "allowDowngrades": false,
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg3QUMwMDJDRThDMkI4QTEKUldTaHVNTG9MQUNzaC9sM1JRZVlnVkRQOVNPK1ZYejNXblJmSEpCSnRWUEVMK24rMW90TG9JTHoK",
       "endpoints": [
         "https://github.com/Tiemtore-dev/fluxlock-releases/releases/latest/download/latest.json"

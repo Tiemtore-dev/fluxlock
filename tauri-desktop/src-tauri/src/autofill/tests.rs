@@ -20,6 +20,96 @@ fn channel() -> (snow::TransportState, snow::TransportState) {
 }
 const PASSWORD: &str = "synthetic master password 2379";
 
+#[tokio::test]
+async fn card_fill_uses_bound_selected_fields_and_never_releases_a_copied_pan() {
+    for (tamper, changed) in [(false, None), (true, None)].into_iter().chain(
+        crate::card_store::FIELDS
+            .iter()
+            .map(|field| (false, Some(*field))),
+    ) {
+        let f = fixture().await;
+        let state = f.app.state::<AppState>();
+        {
+            let mut pending = state.autofill.pending.lock().await;
+            let p = pending.as_mut().unwrap();
+            let key = p.key.as_ref().unwrap();
+            let database = state.db.lock().await;
+            let db = database.as_ref().unwrap();
+            let a = serde_json::json!({"title":"Card A","cardholder_name":"Synthetic A","card_number":"4111111111111111","brand":"Visa","last4":"1111","exp_month":"12","exp_year":"2030","cvv":"123","notes":null});
+            let mut b = a.clone();
+            b["title"] = "Card B".into();
+            b["cardholder_name"] = "Synthetic B".into();
+            b["card_number"] = "5555555555554444".into();
+            b["cvv"] = "456".into();
+            b["last4"] = "4444".into();
+            b["brand"] = "Mastercard".into();
+            let first = crate::card_store::write(db, key, p.user, &a, None)
+                .await
+                .unwrap();
+            let second = crate::card_store::write(db, key, p.user, &b, None)
+                .await
+                .unwrap();
+            if tamper {
+                sqlx::query("UPDATE payment_cards SET card_number=(SELECT card_number FROM payment_cards WHERE id=?) WHERE id=?").bind(first).bind(second).execute(&db.pool).await.unwrap();
+            }
+            p.card_candidates = card_candidates(db, key, p.user).await.unwrap();
+            p.card_mode = true;
+            if let Some(field) = changed {
+                let root = crate::card_store::migrate(db, key, p.user).await.unwrap();
+                let row = db.get_payment_card(second, p.user).await.unwrap().unwrap();
+                let cipher = crate::card_store::binding(&row, &root)
+                    .unwrap()
+                    .encrypt("changed after selection", field, key)
+                    .unwrap();
+                // Field names come exclusively from the fixed native allowlist.
+                sqlx::query(&format!("UPDATE payment_cards SET {field}=? WHERE id=?"))
+                    .bind(cipher)
+                    .bind(second)
+                    .execute(&db.pool)
+                    .await
+                    .unwrap();
+            }
+        }
+        let (mut client, mut server) = channel();
+        let list = call(
+            &f,
+            serde_json::json!({"op":"list_card_candidates","request_id":f.request,"offset":0}),
+            &mut client,
+            &mut server,
+        )
+        .await
+        .unwrap();
+        assert_eq!(list["total"], 2);
+        assert!(!list.to_string().contains("5555555555554444"));
+        assert!(!list.to_string().contains("cvv"));
+        let handle = list["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["username"].as_str().unwrap().starts_with("Card B "))
+            .unwrap()["handle"]
+            .clone();
+        let mut other = f.target.clone();
+        other.document_id = "changed-document".into();
+        assert!(call(&f,serde_json::json!({"op":"select_and_fill_card","request_id":f.request,"handle":handle,"target":other}),&mut client,&mut server).await.is_err());
+        let response=call(&f,serde_json::json!({"op":"select_and_fill_card","request_id":f.request,"handle":handle,"target":f.target}),&mut client,&mut server).await;
+        if tamper || changed.is_some() {
+            assert!(
+                response.is_err(),
+                "changed or substituted card was released after selection: {changed:?}"
+            )
+        } else {
+            let response = response.unwrap();
+            assert_eq!(response["card_number"], "5555555555554444");
+            assert_eq!(response["cvv"], "456");
+            assert_eq!(response["cardholder_name"], "Synthetic B");
+        }
+        assert!(state.autofill.pending.lock().await.is_none());
+        assert!(!state.autofill.busy.load(Ordering::SeqCst));
+        assert!(call(&f,serde_json::json!({"op":"select_and_fill_card","request_id":f.request,"handle":handle,"target":f.target}),&mut client,&mut server).await.is_err());
+    }
+}
+
 async fn wire_send(stream: &mut tokio::io::DuplexStream, packet: &[u8]) {
     let frame = serde_json::to_vec(&serde_json::json!({"version":2,"frame":base64::engine::general_purpose::STANDARD.encode(packet)})).unwrap();
     stream
@@ -70,6 +160,19 @@ async fn real_pq_ipc_authenticates_the_profile_but_never_releases_accounts_befor
         let plain = fluxlock_autofill_protocol::decrypt(&mut channel, &welcome).unwrap();
         let welcome: serde_json::Value = serde_json::from_slice(&plain).unwrap();
         assert_eq!(welcome["state"], "connected");
+        assert_eq!(
+            welcome["capabilities"],
+            serde_json::json!([
+                "save_review_v1",
+                "save_review_v2",
+                "biometric_v1",
+                "browser_info_v1",
+                "totp_v1",
+                "card_copy_v1",
+                "profiles_v1",
+                "related_origins_v1"
+            ])
+        );
         assert_eq!(welcome["fingerprint"], fingerprint);
         let request =
             serde_json::to_vec(&serde_json::json!({"op":"begin_fill","target":f.target})).unwrap();
@@ -201,6 +304,8 @@ async fn fixture() -> Fixture {
         peer: peer.clone(),
         vault_id: created.vault.id,
         window: "autofill-auth-test".into(),
+        browser_name: "Chromium".into(),
+        auth_error: None,
         expires: Instant::now() + Duration::from_secs(30),
         target: Some(target.clone()),
         fingerprint: String::new(),
@@ -214,10 +319,16 @@ async fn fixture() -> Fixture {
         candidates,
         card_mode: false,
         card_candidates: Vec::new(),
+        totp_mode: false,
+        profile_mode: false,
+        profile_candidates: Vec::new(),
+        extension_save_review: false,
         save_payload: None,
+        save_candidates: Vec::new(),
         saved_done: false,
         passkey_request: None,
         passkey_result: None,
+        passkey_registration: None,
     });
     state.autofill.busy.store(true, Ordering::SeqCst);
     let app = mock_builder()
@@ -482,11 +593,7 @@ fn relay_invocation_detection_validates_chromium_extension_origins() {
         Some(host_relay::DEFAULT_EXTENSION_ID.to_owned())
     );
     assert_eq!(
-        host_relay::detect_relay_invocation([
-            "fluxlock",
-            "--native-messaging-host",
-            &valid_origin
-        ]),
+        host_relay::detect_relay_invocation(["fluxlock", "--native-messaging-host", &valid_origin]),
         Some(host_relay::DEFAULT_EXTENSION_ID.to_owned())
     );
     assert_eq!(host_relay::detect_relay_invocation(["fluxlock"]), None);
@@ -537,10 +644,7 @@ fn auto_installer_updates_binary_path_preserves_custom_origins_and_rejects_symli
     }
     let chrome_dir = root.join("Google/Chrome/NativeMessagingHosts");
     let brave_dir = root.join("BraveSoftware/Brave-Browser/NativeMessagingHosts");
-    let dirs = vec![
-        ("chrome", chrome_dir.clone()),
-        ("brave", brave_dir.clone()),
-    ];
+    let dirs = vec![("chrome", chrome_dir.clone()), ("brave", brave_dir.clone())];
     let custom_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     // Initial install with v1 binary + custom developer extension ID
@@ -568,14 +672,9 @@ fn auto_installer_updates_binary_path_preserves_custom_origins_and_rejects_symli
     }
 
     // Simulate desktop app auto-update to v2 binary without specifying custom_id again
-    let status2 = host_relay::install_manifests_in_dirs(
-        root,
-        &dirs,
-        &bin_v2,
-        "com.fluxlock.browser",
-        None,
-    )
-    .unwrap();
+    let status2 =
+        host_relay::install_manifests_in_dirs(root, &dirs, &bin_v2, "com.fluxlock.browser", None)
+            .unwrap();
     let parsed: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&chrome_manifest).unwrap()).unwrap();
     assert_eq!(
@@ -584,9 +683,10 @@ fn auto_installer_updates_binary_path_preserves_custom_origins_and_rejects_symli
     );
     let origins = parsed["allowed_origins"].as_array().unwrap();
     assert_eq!(origins.len(), 2);
-    assert!(status2
-        .allowed_origins
-        .contains(&format!("chrome-extension://{}/", host_relay::DEFAULT_EXTENSION_ID)));
+    assert!(status2.allowed_origins.contains(&format!(
+        "chrome-extension://{}/",
+        host_relay::DEFAULT_EXTENSION_ID
+    )));
     assert!(status2
         .allowed_origins
         .contains(&format!("chrome-extension://{custom_id}/")));
@@ -621,4 +721,1000 @@ fn auto_installer_updates_binary_path_preserves_custom_origins_and_rejects_symli
         )
         .is_err());
     }
+}
+
+fn passkey_options(mode: &str) -> crate::passkey_service::Ceremony {
+    let input = serde_json::json!({"challenge":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([9;32]),"rp":{"id":"example.com","name":"RP"},"user":{"id":"AP8R","name":"alice","displayName":"Alice"},"pubKeyCredParams":[{"type":"public-key","alg":-7}],"rpId":"example.com","extensions":{"remoteDesktopClientOverride":{"origin":"https://example.com","sameOriginWithAncestors":true}}});
+    crate::passkey_service::Ceremony::parse(mode, &input.to_string(), "https://example.com")
+        .unwrap()
+}
+#[tokio::test]
+async fn passkey_registration_requires_single_delivery_before_owned_commit_and_cancel_drops_stage()
+{
+    for cancel in [true, false] {
+        let f = fixture().await;
+        let state = f.app.state::<AppState>();
+        {
+            let mut p = state.autofill.pending.lock().await;
+            let p = p.as_mut().unwrap();
+            let guard = state.db.lock().await;
+            let db = guard.as_ref().unwrap();
+            let request = passkey_options("create");
+            let prepared = crate::passkey_service::prepare_registration(
+                db,
+                p.key.as_ref().unwrap(),
+                p.user,
+                &request,
+            )
+            .await
+            .unwrap();
+            p.passkey_result = Some(prepared.credential.clone());
+            p.passkey_registration = Some(prepared);
+            p.passkey_request = Some(request);
+            p.key = None;
+            p.candidates.clear();
+        }
+        let (mut client, mut server) = channel();
+        let commit =
+            serde_json::json!({"op":"commit_passkey","request_id":f.request,"target":f.target});
+        assert!(call(&f, commit.clone(), &mut client, &mut server)
+            .await
+            .is_err());
+        if cancel {
+            call(
+                &f,
+                serde_json::json!({"op":"cancel","request_id":f.request}),
+                &mut client,
+                &mut server,
+            )
+            .await
+            .unwrap();
+        } else {
+            let consume = serde_json::json!({"op":"complete_passkey","request_id":f.request,"target":f.target});
+            let reply = call(&f, consume.clone(), &mut client, &mut server)
+                .await
+                .unwrap();
+            assert_eq!(reply["credential"]["type"], "public-key");
+            assert!(!reply.to_string().contains("private_key"));
+            assert!(call(&f, consume, &mut client, &mut server).await.is_err());
+            let mut foreign = commit.clone();
+            foreign["target"]["document_id"] = "different-document".into();
+            assert!(call(&f, foreign, &mut client, &mut server).await.is_err());
+            assert_eq!(
+                call(&f, commit.clone(), &mut client, &mut server)
+                    .await
+                    .unwrap()["state"],
+                "passkey_committed"
+            );
+            assert!(call(&f, commit, &mut client, &mut server).await.is_err());
+        }
+        let guard = state.db.lock().await;
+        assert_eq!(
+            guard.as_ref().unwrap().get_passkeys(1).await.unwrap().len(),
+            if cancel { 0 } else { 1 }
+        );
+        assert!(state.autofill.pending.lock().await.is_none());
+        assert!(!state.autofill.busy.load(Ordering::SeqCst));
+    }
+}
+
+async fn prepare_save_fixture(f: &Fixture, duplicate: bool) -> Option<i64> {
+    let state = f.app.state::<AppState>();
+    let mut guard = state.autofill.pending.lock().await;
+    let p = guard.as_mut().unwrap();
+    let db = state.db.lock().await;
+    let db = db.as_ref().unwrap();
+    let key = p.key.as_ref().unwrap();
+    let extra = if duplicate {
+        Some(
+            crate::password_store::insert(
+                db,
+                key,
+                p.user,
+                &crate::CreatePasswordRequest {
+                    title: "Distinct duplicate B".into(),
+                    username: Some("one@example.test".into()),
+                    password: "SYNTHETIC_OLD_DUPLICATE".into(),
+                    url: Some(f.target.origin.clone()),
+                    notes: Some("Preserve this note".into()),
+                    category: Some("Test".into()),
+                    totp_secret: Some(
+                        "otpauth://totp/Synthetic:one?secret=JBSWY3DPEHPK3PXP&issuer=Synthetic"
+                            .into(),
+                    ),
+                },
+            )
+            .await
+            .unwrap(),
+        )
+    } else {
+        None
+    };
+    p.save_candidates = save::prepare(db, key, p.user, &f.target.origin, "one@example.test")
+        .await
+        .unwrap();
+    p.save_payload = Some((
+        "one@example.test".into(),
+        Zeroizing::new("SYNTHETIC_NEW_SAVE".into()),
+    ));
+    p.candidates.clear();
+    extra
+}
+async fn inspect_saved_password(f: &Fixture, id: i64) -> (crate::database::Password, String) {
+    let state = f.app.state::<AppState>();
+    let db = state.db.lock().await;
+    let db = db.as_ref().unwrap();
+    let owner = db.get_vault_owner().await.unwrap().unwrap();
+    let key = crate::commands::auth::verify_vault_password(db, &owner, PASSWORD)
+        .await
+        .unwrap();
+    let root = crate::password_store::migrate(db, &key, owner.id)
+        .await
+        .unwrap();
+    let row = db.get_password(id, owner.id).await.unwrap().unwrap();
+    let clear =
+        crate::password_store::decrypt(&row, &root, "password", &row.password, &key).unwrap();
+    (row, clear)
+}
+#[tokio::test]
+async fn save_review_never_chooses_a_duplicate_or_exposes_review_metadata_to_the_extension() {
+    let f = fixture().await;
+    prepare_save_fixture(&f, true).await;
+    let state = f.app.state::<AppState>();
+    assert_eq!(
+        state
+            .autofill
+            .pending
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .save_candidates
+            .len(),
+        2
+    );
+    let (mut client, mut server) = channel();
+    let status = call(
+        &f,
+        serde_json::json!({"op":"status","request_id":f.request}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status["state"], "save_review");
+    assert!(!status.to_string().contains("Distinct duplicate B"));
+    assert!(!status.to_string().contains("SYNTHETIC_NEW_SAVE"));
+    assert!(call(
+        &f,
+        serde_json::json!({"op":"list_candidates","request_id":f.request,"offset":0}),
+        &mut client,
+        &mut server
+    )
+    .await
+    .is_err());
+    assert!(
+        commands::commit_save_inner(&state, &f.request, "main", "create")
+            .await
+            .is_err()
+    );
+    assert!(state
+        .autofill
+        .pending
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .key
+        .is_some());
+    assert!(!command_allowed("main", "autofill_commit_save"));
+    assert!(!command_allowed("untrusted", "autofill_commit_save"));
+    assert!(command_allowed(
+        "autofill-auth-test",
+        "autofill_commit_save"
+    ));
+}
+#[tokio::test]
+async fn save_updates_only_the_explicit_duplicate_and_preserves_every_other_field() {
+    let f = fixture().await;
+    let id = prepare_save_fixture(&f, true).await.unwrap();
+    let (before, clear) = inspect_saved_password(&f, id).await;
+    assert_eq!(clear, "SYNTHETIC_OLD_DUPLICATE");
+    let state = f.app.state::<AppState>();
+    let handle = state
+        .autofill
+        .pending
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .save_candidates
+        .iter()
+        .find(|c| c.title == "Distinct duplicate B")
+        .unwrap()
+        .handle
+        .clone();
+    commands::commit_save_inner(&state, &f.request, "autofill-auth-test", &handle)
+        .await
+        .unwrap();
+    let (after, clear) = inspect_saved_password(&f, id).await;
+    assert_eq!(clear, "SYNTHETIC_NEW_SAVE");
+    assert_eq!(
+        (
+            after.crypto_id,
+            after.title,
+            after.url,
+            after.username,
+            after.notes,
+            after.category,
+            after.totp_secret
+        ),
+        (
+            before.crypto_id,
+            before.title,
+            before.url,
+            before.username,
+            before.notes,
+            before.category,
+            before.totp_secret
+        )
+    );
+    assert_eq!(
+        inspect_saved_password(&f, 1).await.1,
+        "SELECTED_SECRET_1976"
+    );
+    assert!(state
+        .autofill
+        .pending
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .key
+        .is_none());
+    assert!(state.vault_session.lock().await.is_none());
+    assert!(state.session_token.lock().await.is_none());
+    assert!(
+        commands::commit_save_inner(&state, &f.request, "autofill-auth-test", &handle)
+            .await
+            .is_err()
+    );
+    let (mut client, mut server) = channel();
+    assert_eq!(
+        call(
+            &f,
+            serde_json::json!({"op":"status","request_id":f.request}),
+            &mut client,
+            &mut server
+        )
+        .await
+        .unwrap()["state"],
+        "saved"
+    );
+    assert!(state.autofill.pending.lock().await.is_none());
+}
+#[tokio::test]
+async fn save_explicit_creation_does_not_replace_an_existing_same_account() {
+    let f = fixture().await;
+    prepare_save_fixture(&f, false).await;
+    let state = f.app.state::<AppState>();
+    commands::commit_save_inner(&state, &f.request, "autofill-auth-test", "create")
+        .await
+        .unwrap();
+    assert_eq!(
+        inspect_saved_password(&f, 1).await.1,
+        "SELECTED_SECRET_1976"
+    );
+    let id = {
+        let db = state.db.lock().await;
+        let rows = db.as_ref().unwrap().get_passwords(1).await.unwrap();
+        assert_eq!(rows.len(), 4);
+        rows.iter().map(|r| r.id).max().unwrap()
+    };
+    let (row, clear) = inspect_saved_password(&f, id).await;
+    assert_eq!(clear, "SYNTHETIC_NEW_SAVE");
+    assert!(row.crypto_id.is_some());
+    assert!(!row.password.contains("SYNTHETIC_NEW_SAVE"));
+    assert!(state
+        .autofill
+        .pending
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .key
+        .is_none());
+}
+#[tokio::test]
+async fn save_changed_record_forged_choice_expiry_and_account_lock_fail_without_writing() {
+    for mode in ["changed", "forged", "expired", "locked", "unauthenticated"] {
+        let f = fixture().await;
+        let id = prepare_save_fixture(&f, true).await.unwrap();
+        let state = f.app.state::<AppState>();
+        let mut handle = state
+            .autofill
+            .pending
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .save_candidates
+            .iter()
+            .find(|c| c.title == "Distinct duplicate B")
+            .unwrap()
+            .handle
+            .clone();
+        match mode {
+            "changed" => {
+                let db = state.db.lock().await;
+                sqlx::query("UPDATE passwords SET updated_at='different' WHERE id=?")
+                    .bind(id)
+                    .execute(&db.as_ref().unwrap().pool)
+                    .await
+                    .unwrap();
+            }
+            "forged" => handle = token(),
+            "expired" => {
+                state
+                    .autofill
+                    .pending
+                    .lock()
+                    .await
+                    .as_mut()
+                    .unwrap()
+                    .expires = Instant::now() - Duration::from_secs(1)
+            }
+            "unauthenticated" => {
+                state
+                    .autofill
+                    .pending
+                    .lock()
+                    .await
+                    .as_mut()
+                    .unwrap()
+                    .authenticated = false
+            }
+            "locked" => {
+                let db = state.db.lock().await;
+                sqlx::query("UPDATE users SET account_locked=1")
+                    .execute(&db.as_ref().unwrap().pool)
+                    .await
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            commands::commit_save_inner(&state, &f.request, "autofill-auth-test", &handle)
+                .await
+                .is_err(),
+            "{mode}"
+        );
+        if mode != "unauthenticated" {
+            assert!(state.autofill.pending.lock().await.is_none(), "{mode}");
+        }
+        if mode == "locked" {
+            let db = state.db.lock().await;
+            sqlx::query("UPDATE users SET account_locked=0")
+                .execute(&db.as_ref().unwrap().pool)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            inspect_saved_password(&f, id).await.1,
+            "SYNTHETIC_OLD_DUPLICATE",
+            "{mode}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn save_proposal_validates_browser_context_and_never_writes_or_admits_a_key_before_native_proof(
+) {
+    let f = fixture().await;
+    let state = f.app.state::<AppState>();
+    state.autofill.cancel().await;
+    let (mut client, mut server) = channel();
+    let proposal = serde_json::json!({"op":"propose_save","target":f.target,"username":"synthetic@example.test","password":"SYNTHETIC_TYPED_SAVE"});
+    for changed in ["origin", "frame", "empty", "oversized", "username"] {
+        let mut invalid = proposal.clone();
+        match changed {
+            "origin" => invalid["target"]["origin"] = "http://example.com".into(),
+            "frame" => invalid["target"]["frame_id"] = 2.into(),
+            "empty" => invalid["password"] = "".into(),
+            "oversized" => invalid["password"] = "s".repeat(16385).into(),
+            "username" => invalid["username"] = "s".repeat(1025).into(),
+            _ => unreachable!(),
+        }
+        let error = call(&f, invalid, &mut client, &mut server)
+            .await
+            .unwrap_err();
+        assert!(!error.contains("SYNTHETIC_TYPED_SAVE"));
+        assert!(state.autofill.pending.lock().await.is_none());
+    }
+    let result = call(&f, proposal, &mut client, &mut server).await.unwrap();
+    assert_eq!(result["state"], "auth_required");
+    let request = result["request_id"].as_str().unwrap();
+    {
+        let pending = state.autofill.pending.lock().await;
+        let p = pending.as_ref().unwrap();
+        assert!(!p.authenticated);
+        assert!(p.key.is_none());
+        assert!(p.save_candidates.is_empty());
+    }
+    assert!(call(
+        &f,
+        serde_json::json!({"op":"list_candidates","request_id":request,"offset":0}),
+        &mut client,
+        &mut server
+    )
+    .await
+    .is_err());
+    assert!(state.session_token.lock().await.is_none());
+    assert_eq!(
+        state
+            .db
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .get_passwords(1)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    state.autofill.cancel().await;
+}
+
+#[tokio::test]
+async fn save_review_distinguishes_same_title_duplicates_without_reading_their_passwords() {
+    let f = fixture().await;
+    let id = prepare_save_fixture(&f, true).await.unwrap();
+    let state = f.app.state::<AppState>();
+    let mut pending = state.autofill.pending.lock().await;
+    let p = pending.as_mut().unwrap();
+    let db = state.db.lock().await;
+    let db = db.as_ref().unwrap();
+    let key = p.key.as_ref().unwrap();
+    let root = crate::password_store::migrate(db, key, p.user)
+        .await
+        .unwrap();
+    let row = db.get_password(id, p.user).await.unwrap().unwrap();
+    let cipher = crate::password_store::binding(&row, &root)
+        .unwrap()
+        .encrypt("title", "title", key)
+        .unwrap();
+    sqlx::query(
+        "UPDATE passwords SET title=?,password='deliberately_unreadable_secret' WHERE id=?",
+    )
+    .bind(cipher)
+    .bind(id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let candidates = save::prepare(db, key, p.user, &f.target.origin, "one@example.test")
+        .await
+        .unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().all(|c| c.title == "title"));
+    assert_ne!(candidates[0].hint, candidates[1].hint);
+    assert_ne!(candidates[0].handle, candidates[1].handle);
+}
+
+#[test]
+fn native_auth_navigation_accepts_embedded_debug_bundles_without_trusting_a_dev_server_in_bundles()
+{
+    for development in [false, true] {
+        for value in [
+            "tauri://localhost/autofill-auth?request=opaque",
+            "https://tauri.localhost/autofill-auth?request=opaque",
+            "tauri://localhost/index.html",
+        ] {
+            assert!(
+                trusted_navigation(&url::Url::parse(value).unwrap(), development),
+                "{value}"
+            );
+        }
+        for value in [
+            "https://evil.test/autofill-auth",
+            "https://tauri.localhost.evil.test/autofill-auth",
+            "tauri://localhost:5173/autofill-auth",
+            "https://user@tauri.localhost/autofill-auth",
+            "tauri://localhost/autofill-auth#external",
+            "tauri://localhost/settings",
+            "file:///autofill-auth",
+            "data:text/html,test",
+        ] {
+            assert!(
+                !trusted_navigation(&url::Url::parse(value).unwrap(), development),
+                "{value}"
+            );
+        }
+    }
+    for value in [
+        "http://localhost:5173/autofill-auth",
+        "http://127.0.0.1:5173/index.html",
+    ] {
+        assert!(trusted_navigation(&url::Url::parse(value).unwrap(), true));
+        assert!(!trusted_navigation(&url::Url::parse(value).unwrap(), false));
+    }
+}
+
+#[test]
+fn relay_invocation_and_installer_support_firefox_alongside_chromium() {
+    assert_eq!(
+        host_relay::detect_relay_invocation([
+            "fluxlock",
+            "/tmp/com.fluxlock.browser.json",
+            host_relay::DEFAULT_FIREFOX_ID,
+        ]),
+        Some(host_relay::DEFAULT_FIREFOX_ID.to_owned())
+    );
+    assert_eq!(
+        host_relay::detect_relay_invocation([
+            "fluxlock",
+            "/tmp/com.fluxlock.browser.json",
+            "untrusted@addon.example",
+        ]),
+        None
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let bin = root.join("fluxlock-host");
+    std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let firefox_dir = root.join("Mozilla/NativeMessagingHosts");
+    let chrome_dir = root.join("Google/Chrome/NativeMessagingHosts");
+    let dirs = vec![
+        ("chrome", chrome_dir.clone()),
+        ("firefox", firefox_dir.clone()),
+    ];
+    let status =
+        host_relay::install_manifests_in_dirs(root, &dirs, &bin, "com.fluxlock.browser", None)
+            .unwrap();
+    assert!(status.installed);
+    let ff_manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(firefox_dir.join("com.fluxlock.browser.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        ff_manifest["allowed_extensions"],
+        serde_json::json!([host_relay::DEFAULT_FIREFOX_ID])
+    );
+    assert!(ff_manifest.get("allowed_origins").is_none());
+}
+
+#[tokio::test]
+async fn in_extension_save_review_lists_duplicates_and_commits_without_reopening_native_window() {
+    let f = fixture().await;
+    let dup_id = prepare_save_fixture(&f, true).await.unwrap();
+    let state = f.app.state::<AppState>();
+    let (mut client, mut server) = channel();
+
+    // Legacy mode (extension_save_review = false) must refuse IPC save listing/commit
+    assert!(call(
+        &f,
+        serde_json::json!({"op":"list_save_candidates","request_id":f.request}),
+        &mut client,
+        &mut server
+    )
+    .await
+    .is_err());
+
+    state
+        .autofill
+        .pending
+        .lock()
+        .await
+        .as_mut()
+        .unwrap()
+        .extension_save_review = true;
+
+    let review = call(
+        &f,
+        serde_json::json!({"op":"list_save_candidates","request_id":f.request}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(review["state"], "save_review");
+    assert_eq!(review["username"], "one@example.test");
+    assert_eq!(review["total"], 2);
+    assert!(!review.to_string().contains("SYNTHETIC_NEW_SAVE"));
+
+    let handle = review["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["title"] == "Distinct duplicate B")
+        .unwrap()["handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Foreign document must fail closed
+    let mut wrong_target = f.target.clone();
+    wrong_target.document_id = "tampered-doc".into();
+    assert!(call(
+        &f,
+        serde_json::json!({"op":"commit_save","request_id":f.request,"target":wrong_target,"selection":handle}),
+        &mut client,
+        &mut server
+    )
+    .await
+    .is_err());
+
+    let committed = call(
+        &f,
+        serde_json::json!({"op":"commit_save","request_id":f.request,"target":f.target,"selection":handle}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(committed["state"], "saved");
+    assert!(state.autofill.pending.lock().await.is_none());
+    assert!(state.vault_session.lock().await.is_none());
+    assert_eq!(
+        inspect_saved_password(&f, dup_id).await.1,
+        "SYNTHETIC_NEW_SAVE"
+    );
+}
+
+#[tokio::test]
+async fn totp_continuity_and_standalone_totp_fill_bind_to_origin_without_retaining_vault_key() {
+    let f = fixture().await;
+    let state = f.app.state::<AppState>();
+    {
+        let mut pending = state.autofill.pending.lock().await;
+        let p = pending.as_mut().unwrap();
+        let key = p.key.as_ref().unwrap();
+        let db_guard = state.db.lock().await;
+        let db = db_guard.as_ref().unwrap();
+        crate::password_store::insert(
+            db,
+            key,
+            p.user,
+            &crate::CreatePasswordRequest {
+                title: "2FA Account".into(),
+                username: Some("totp@example.test".into()),
+                password: "SYNTHETIC_2FA_PASSWORD".into(),
+                url: Some(f.target.origin.clone()),
+                notes: None,
+                category: None,
+                totp_secret: Some(
+                    "otpauth://totp/Example:totp@example.test?secret=JBSWY3DPEHPK3PXP&issuer=Example"
+                        .into(),
+                ),
+            },
+        )
+        .await
+        .unwrap();
+        p.candidates = candidates(db, key, p.user, &f.target.origin).await.unwrap();
+    }
+
+    let (mut client, mut server) = channel();
+    let list = call(
+        &f,
+        serde_json::json!({"op":"list_candidates","request_id":f.request,"offset":0}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    let entry = list["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["username"] == "totp@example.test")
+        .unwrap();
+    assert_eq!(entry["has_totp"], true);
+    let handle = entry["handle"].as_str().unwrap();
+
+    let filled = call(
+        &f,
+        serde_json::json!({"op":"select_and_fill","request_id":f.request,"handle":handle,"target":f.target}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(filled["totp_available"], true);
+    assert!(state.autofill.pending.lock().await.is_none());
+    assert!(state.vault_session.lock().await.is_none());
+
+    // Foreign origin must not see or consume TOTP continuity
+    let mut wrong_origin = f.target.clone();
+    wrong_origin.origin = "https://evil.test".into();
+    let wrong_status = call(
+        &f,
+        serde_json::json!({"op":"totp_status","target":wrong_origin}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(wrong_status["available"], false);
+    assert!(call(
+        &f,
+        serde_json::json!({"op":"consume_totp_continuity","target":wrong_origin,"copy_only":false}),
+        &mut client,
+        &mut server
+    )
+    .await
+    .is_err());
+
+    // Same origin/tab consumes 6-digit RFC 6238 code without unlocking the vault again
+    let ok_status = call(
+        &f,
+        serde_json::json!({"op":"totp_status","target":f.target}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok_status["available"], true);
+
+    let totp = call(
+        &f,
+        serde_json::json!({"op":"consume_totp_continuity","target":f.target,"copy_only":false}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(totp["state"], "fill_totp_once");
+    assert_eq!(totp["code"].as_str().unwrap().len(), 6);
+    assert!(totp["code"].as_str().unwrap().chars().all(|c| c.is_ascii_digit()));
+
+    // Blind copy writes only to concealed clipboard and never includes code in IPC frame
+    clipboard::clear_owned();
+    let copied = call(
+        &f,
+        serde_json::json!({"op":"consume_totp_continuity","target":f.target,"copy_only":true}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(copied["state"], "totp_copied");
+    assert!(copied.get("code").is_none());
+    assert_eq!(clipboard::test_snapshot().unwrap().len(), 6);
+}
+
+#[tokio::test]
+async fn blind_card_copy_lease_never_exposes_pan_or_cvv_to_extension_and_wipes_on_cancel() {
+    clipboard::clear_owned();
+    let f = fixture().await;
+    let state = f.app.state::<AppState>();
+    {
+        let mut pending = state.autofill.pending.lock().await;
+        let p = pending.as_mut().unwrap();
+        let key = p.key.as_ref().unwrap();
+        let db_guard = state.db.lock().await;
+        let db = db_guard.as_ref().unwrap();
+        let card = serde_json::json!({"title":"Blind Card","cardholder_name":"Ada Lovelace","card_number":"4111111111111111","brand":"Visa","last4":"1111","exp_month":"08","exp_year":"2031","cvv":"789","notes":null});
+        crate::card_store::write(db, key, p.user, &card, None)
+            .await
+            .unwrap();
+        p.card_candidates = card_candidates(db, key, p.user).await.unwrap();
+        p.card_mode = true;
+    }
+    let (mut client, mut server) = channel();
+    let list = call(
+        &f,
+        serde_json::json!({"op":"list_card_candidates","request_id":f.request,"offset":0}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    let handle = list["entries"][0]["handle"].as_str().unwrap();
+
+    let started = call(
+        &f,
+        serde_json::json!({"op":"start_card_copy_session","request_id":f.request,"handle":handle,"target":f.target}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(started["state"], "card_copy_ready");
+    assert!(!started.to_string().contains("4111111111111111"));
+    assert!(!started.to_string().contains("789"));
+    assert!(state.autofill.pending.lock().await.is_none());
+    assert!(state.vault_session.lock().await.is_none());
+
+    let lease_id = started["lease_id"].as_str().unwrap().to_owned();
+    assert!(!lease_id.is_empty());
+
+    let copied_pan = call(
+        &f,
+        serde_json::json!({"op":"copy_card_field","lease_id":lease_id,"target":f.target,"field":"number"}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(copied_pan["state"], "card_field_copied");
+    assert!(!copied_pan.to_string().contains("4111111111111111"));
+    assert_eq!(clipboard::test_snapshot().as_deref(), Some("4111111111111111"));
+
+    call(
+        &f,
+        serde_json::json!({"op":"copy_card_field","lease_id":lease_id,"target":f.target,"field":"cvv"}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(clipboard::test_snapshot().as_deref(), Some("789"));
+
+    call(
+        &f,
+        serde_json::json!({"op":"end_card_copy_session","lease_id":lease_id}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(clipboard::test_snapshot(), None);
+}
+
+#[tokio::test]
+async fn profile_fill_and_related_origin_authorization_enforce_strict_bindings() {
+    let f = fixture().await;
+    let state = f.app.state::<AppState>();
+    let subdomain_target = Target {
+        origin: "https://auth.example.com".into(),
+        tab_id: 1,
+        frame_id: 0,
+        document_id: "document-one".into(),
+        nonce: token(),
+    };
+    {
+        let mut pending = state.autofill.pending.lock().await;
+        let p = pending.as_mut().unwrap();
+        let key = p.key.as_ref().unwrap();
+        let db_guard = state.db.lock().await;
+        let db = db_guard.as_ref().unwrap();
+        let profile = serde_json::json!({
+            "title": "Domicile",
+            "given_name": "Marie",
+            "family_name": "Curie",
+            "organization": "Institut du Radium",
+            "email": "marie@example.test",
+            "phone": "+33102030405",
+            "street_address": "1 rue Pierre et Marie Curie",
+            "postal_code": "75005",
+            "city": "Paris",
+            "region": "Île-de-France",
+            "country": "FR"
+        });
+        crate::profile_store::write(db, key, p.user, &profile, None)
+            .await
+            .unwrap();
+        p.profile_candidates = profile_candidates(db, key, p.user).await.unwrap();
+        p.profile_mode = true;
+    }
+    let (mut client, mut server) = channel();
+    let profiles = call(
+        &f,
+        serde_json::json!({"op":"list_profile_candidates","request_id":f.request,"offset":0}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(profiles["total"], 1);
+    assert!(!profiles.to_string().contains("1 rue Pierre"));
+    let profile_handle = profiles["entries"][0]["handle"].as_str().unwrap();
+    let filled_profile = call(
+        &f,
+        serde_json::json!({"op":"select_and_fill_profile","request_id":f.request,"handle":profile_handle,"target":f.target}),
+        &mut client,
+        &mut server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(filled_profile["state"], "fill_profile_once");
+    assert_eq!(filled_profile["city"], "Paris");
+    assert_eq!(filled_profile["postal_code"], "75005");
+
+    // Related origin test on https://auth.example.com matching https://example.com via PSL
+    let f2 = fixture().await;
+    let state2 = f2.app.state::<AppState>();
+    {
+        let mut pending = state2.autofill.pending.lock().await;
+        let p = pending.as_mut().unwrap();
+        p.target = Some(subdomain_target.clone());
+        let key = p.key.as_ref().unwrap();
+        let db_guard = state2.db.lock().await;
+        let db = db_guard.as_ref().unwrap();
+        assert!(candidates(db, key, p.user, &subdomain_target.origin)
+            .await
+            .unwrap()
+            .is_empty());
+        p.candidates = related_candidates(db, key, p.user, &subdomain_target.origin)
+            .await
+            .unwrap();
+    }
+    let (mut client2, mut server2) = channel();
+    let rel_list = call(
+        &f2,
+        serde_json::json!({"op":"list_candidates","request_id":f2.request,"offset":0}),
+        &mut client2,
+        &mut server2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rel_list["total"], 2);
+    assert_eq!(rel_list["entries"][0]["related_origin"], "https://example.com");
+    let rel_handle = account_handle(&rel_list, "one@example.test");
+
+    // Without explicit allow_related = true, filling a PSL-related origin MUST fail!
+    assert!(call(
+        &f2,
+        serde_json::json!({"op":"select_and_fill","request_id":f2.request,"handle":rel_handle,"target":subdomain_target,"allow_related":false}),
+        &mut client2,
+        &mut server2
+    )
+    .await
+    .is_err());
+
+    // Re-prepare and authorize_origin = true
+    let f3 = fixture().await;
+    let state3 = f3.app.state::<AppState>();
+    {
+        let mut pending = state3.autofill.pending.lock().await;
+        let p = pending.as_mut().unwrap();
+        p.target = Some(subdomain_target.clone());
+        let key = p.key.as_ref().unwrap();
+        let db_guard = state3.db.lock().await;
+        let db = db_guard.as_ref().unwrap();
+        p.candidates = related_candidates(db, key, p.user, &subdomain_target.origin)
+            .await
+            .unwrap();
+    }
+    let (mut client3, mut server3) = channel();
+    let rel_list3 = call(
+        &f3,
+        serde_json::json!({"op":"list_candidates","request_id":f3.request,"offset":0}),
+        &mut client3,
+        &mut server3,
+    )
+    .await
+    .unwrap();
+    let rel_handle3 = account_handle(&rel_list3, "one@example.test");
+    let ok_rel = call(
+        &f3,
+        serde_json::json!({"op":"select_and_fill","request_id":f3.request,"handle":rel_handle3,"target":subdomain_target,"allow_related":true,"authorize_origin":true}),
+        &mut client3,
+        &mut server3,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok_rel["state"], "fill_once");
+
+    // Subsequent lookup on https://auth.example.com is now an exact origin match!
+    let db_guard = state3.db.lock().await;
+    let db = db_guard.as_ref().unwrap();
+    let owner = db.get_vault_owner().await.unwrap().unwrap();
+    let key = crate::commands::auth::verify_vault_password(db, &owner, PASSWORD)
+        .await
+        .unwrap();
+    let after = candidates(db, &key, owner.id, &subdomain_target.origin)
+        .await
+        .unwrap();
+    let exact_one = after
+        .iter()
+        .find(|c| c.username == "one@example.test")
+        .unwrap();
+    assert!(exact_one.related_origin.is_none());
 }

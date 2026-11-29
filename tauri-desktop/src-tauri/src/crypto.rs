@@ -27,7 +27,8 @@ pub const V2_AAD_PREFIX: &str = "v2:aad:";
 
 /// Construit l'AAD (Associated Authenticated Data) canonique liant un champ SQLite
 /// à son propriétaire (`user_id`), sa table (`table`) et sa colonne (`field`).
-/// Empêche toute attaque par échange de colonnes ou de lignes (*ciphertext swapping*).
+/// Le format v2 ne lie pas deux lignes distinctes du même champ.
+/// Les documents migrés utilisent `record_crypto::Binding` avec UUID de coffre/objet.
 pub fn field_aad(user_id: i64, table: &str, field: &str) -> Vec<u8> {
     format!("fluxlock/v2/user:{user_id}/table:{table}/field:{field}").into_bytes()
 }

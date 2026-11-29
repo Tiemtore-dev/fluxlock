@@ -6,12 +6,13 @@ type WorkspacePageProps = {
   description?: string
   actions?: ReactNode
   children: ReactNode
+  className?: string
 }
 
-export function WorkspacePage({ title, description, actions, children }: WorkspacePageProps) {
+export function WorkspacePage({ title, description, actions, children, className = '' }: WorkspacePageProps) {
   return (
     <AppShell>
-      <div className="workspace">
+      <div className={`workspace ${className}`}>
         <header className="workspace-header">
           <div>
             <h1>{title}</h1>

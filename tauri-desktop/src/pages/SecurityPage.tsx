@@ -31,7 +31,7 @@ export default function SecurityPage() {
         <Link className="workspace-link" to="/system-security">Protection du coffre</Link>
         <Button variant="secondary" icon={RefreshCw} loading={query.isRefetching} onClick={() => void query.refetch()}>Actualiser</Button>
       </>}>
-      <section className="workspace-panel workspace-stack" aria-labelledby="security-events">
+      <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="security-events">
         <h2 id="security-events">Événements récents</h2>
         <div className="workspace-segments" role="group" aria-label="Type d’événement">
           <button type="button" aria-pressed={!showAlerts} onClick={() => setShowAlerts(false)}>Tous les événements</button>
@@ -42,7 +42,7 @@ export default function SecurityPage() {
         ) : !visibleEvents.length ? (
           <p className="workspace-empty">{showAlerts ? 'Aucune alerte enregistrée.' : 'Aucun événement enregistré.'}</p>
         ) : (
-          <ol className="workspace-list">{visibleEvents.slice(0, 20).map((event) => (
+          <ol className="workspace-list security-timeline">{visibleEvents.slice(0, 20).map((event) => (
             <li key={event.id} className="workspace-row">
               <span className="workspace-icon" aria-hidden="true">{event.event_type === 'anomaly' ? <AlertTriangle size={18} /> : <Activity size={18} />}</span>
               <div className="workspace-row-copy">

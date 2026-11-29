@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate release guards and synchronized versions
         run: python3 -m unittest discover -s scripts/tests -v
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.91.1
       - run: cargo test --locked
         working-directory: rust-crypto-core
 
@@ -43,7 +43,7 @@ jobs:
             target: aarch64-apple-darwin
             bundle: app
           - name: macOS Intel
-            runner: macos-latest
+            runner: macos-15-intel
             target: x86_64-apple-darwin
             bundle: app
           - name: Windows x64
@@ -63,7 +63,7 @@ jobs:
         working-directory: tauri-desktop
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.91.1
         with:
           targets: ${{ matrix.target }}
       - uses: actions/setup-node@v4
@@ -82,25 +82,34 @@ jobs:
       - name: Build test application
         shell: bash
         run: |
-          cat > tauri.preview.conf.json <<'JSON'
-          {
-            "productName": "FluXlock Test",
-            "identifier": "com.fluxlock.app.test",
-            "bundle": { "createUpdaterArtifacts": false },
-            "app": { "windows": [{
-              "title": "FluXlock Test", "width": 1200, "height": 800,
-              "minWidth": 800, "minHeight": 600, "useHttpsScheme": true
-            }] }
-          }
-          JSON
+          python_bin="${{ runner.os == 'Windows' && 'python' || 'python3' }}"
+          "$python_bin" ../scripts/personnel-package.py prepare --target "${{ matrix.target }}" \
+            --output "$RUNNER_TEMP/personnel-package" --test-build
           npm run tauri -- build --debug --ci --target ${{ matrix.target }} \
-            --bundles ${{ matrix.bundle }} --config tauri.preview.conf.json
+            --bundles ${{ matrix.bundle }} --no-sign \
+            --config "$RUNNER_TEMP/personnel-package/tauri.personnel.json" -- --locked
       - name: Verify and archive macOS application
         if: runner.os == 'macOS'
         run: |
           app="src-tauri/target/${{ matrix.target }}/debug/bundle/macos/FluXlock Test.app"
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = com.fluxlock.app.test
+          python3 ../scripts/personnel-package.py verify \
+            --prepared "$RUNNER_TEMP/personnel-package/prepared.json" \
+            --compiled-cli "src-tauri/target/${{ matrix.target }}/debug/securevault-cli" \
+            --cli "$app/Contents/MacOS/securevault-cli" --gui "$app/Contents/MacOS/FluXlock" \
+            --execute --output "$RUNNER_TEMP/personnel-package/verified.json"
           ditto -c -k --keepParent "$app" "FluXlock-Test-${{ matrix.target }}.zip"
+      - name: Run the native portable CLI and OpenSSH recipe
+        shell: bash
+        run: |
+          python_bin="${{ runner.os == 'Windows' && 'python' || 'python3' }}"
+          extension="${{ runner.os == 'Windows' && '.exe' || '' }}"
+          binary="src-tauri/target/${{ matrix.target }}/debug/securevault-cli$extension"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            binary="src-tauri/target/${{ matrix.target }}/debug/bundle/macos/FluXlock Test.app/Contents/MacOS/securevault-cli"
+          fi
+          "$python_bin" ../scripts/qualify-personnel-cli.py --binary "$binary" \
+            --output "$RUNNER_TEMP/personnel-package/native-cli-recipe.json"
       - uses: actions/upload-artifact@v4
         with:
           name: FluXlock-Test-${{ matrix.target }}
@@ -108,11 +117,14 @@ jobs:
             tauri-desktop/FluXlock-Test-${{ matrix.target }}.zip
             tauri-desktop/src-tauri/target/${{ matrix.target }}/debug/bundle/nsis/*.exe
             tauri-desktop/src-tauri/target/${{ matrix.target }}/debug/bundle/deb/*.deb
+            ${{ runner.temp }}/personnel-package/prepared.json
+            ${{ runner.temp }}/personnel-package/verified.json
+            ${{ runner.temp }}/personnel-package/native-cli-recipe.json
           if-no-files-found: error
       - name: Run application tests
         working-directory: tauri-desktop/src-tauri
-        if: runner.os != 'Linux' && matrix.target != 'x86_64-apple-darwin'
-        run: cargo test --locked --target ${{ matrix.target }}
+        if: runner.os != 'Linux'
+        run: cargo test --locked --lib --target ${{ matrix.target }} -- --test-threads=1
       - name: Run Linux application tests with Secret Service
         working-directory: tauri-desktop/src-tauri
         if: runner.os == 'Linux'
@@ -120,7 +132,7 @@ jobs:
           export XDG_DATA_HOME="$(mktemp -d)"
           dbus-run-session -- bash -e -o pipefail -c '
             printf "fluxlock-ci\n" | gnome-keyring-daemon --unlock --components=secrets
-            exec cargo test --locked --target "$1"
+            exec cargo test --locked --lib --target "$1" -- --test-threads=1
           ' _ "${{ matrix.target }}"
 
   android:
@@ -133,7 +145,7 @@ jobs:
         working-directory: tauri-desktop
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.91.1
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
       - uses: actions/setup-node@v4
@@ -163,8 +175,12 @@ jobs:
             unzip -Z1 "${apks[0]}" "lib/$abi/*.so"
           done
           cp "${apks[0]}" FluXlock-Test-android.apk
+          python3 ../scripts/check-android-surface.py --apk "${apks[0]}" \
+            --web-root dist --output "$RUNNER_TEMP/android-surface.json"
       - uses: actions/upload-artifact@v4
         with:
           name: FluXlock-Test-android
-          path: tauri-desktop/FluXlock-Test-android.apk
+          path: |
+            tauri-desktop/FluXlock-Test-android.apk
+            ${{ runner.temp }}/android-surface.json
           if-no-files-found: error

@@ -5,6 +5,9 @@ import App from './App'
 import AutofillAuthPage from './pages/AutofillAuthPage'
 import { useAuthStore } from './stores/authStore'
 import './index.css'
+import { initializeAppearance } from './lib/appearance'
+
+initializeAppearance()
 
 // Configuration React Query
 const queryClient = new QueryClient({

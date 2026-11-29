@@ -18,6 +18,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const MAX_RELAY_FRAME: usize = 65536;
 pub const DEFAULT_EXTENSION_ID: &str = "oifhfkkohaimodaedcjbnfbamhgocndg";
+pub const DEFAULT_FIREFOX_ID: &str = "fluxlock-autofill@fluxlock.local";
+pub const TEST_FIREFOX_ID: &str = "fluxlock-autofill-test@fluxlock.local";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NativeHostStatus {
@@ -36,6 +38,28 @@ struct NativeHostManifest {
     #[serde(rename = "type")]
     kind: String,
     allowed_origins: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FirefoxNativeHostManifest {
+    name: String,
+    description: String,
+    path: String,
+    #[serde(rename = "type")]
+    kind: String,
+    allowed_extensions: Vec<String>,
+}
+
+pub fn firefox_extension_id() -> &'static str {
+    if crate::hidden_storage::TEST_BUILD {
+        TEST_FIREFOX_ID
+    } else {
+        DEFAULT_FIREFOX_ID
+    }
+}
+
+pub fn is_approved_firefox_id(id: &str) -> bool {
+    matches!(id, DEFAULT_FIREFOX_ID | TEST_FIREFOX_ID)
 }
 
 pub fn validate_extension_id(id: &str) -> Result<(), String> {
@@ -65,6 +89,14 @@ where
     if first_str == "--native-messaging-host" {
         let second = iter.next()?;
         return parse_browser_origin(second.as_ref()).map(str::to_owned);
+    }
+    if first_str.ends_with(".json") {
+        let second = iter.next()?;
+        let second_str = second.as_ref();
+        if is_approved_firefox_id(second_str) {
+            return Some(second_str.to_owned());
+        }
+        return None;
     }
     parse_browser_origin(first_str).map(str::to_owned)
 }
@@ -148,7 +180,10 @@ pub fn relay_send_sync<W: io::Write>(writer: &mut W, data: &[u8], native: bool) 
     writer.flush()
 }
 
-pub async fn relay_frame<R: AsyncRead + Unpin>(reader: &mut R, native: bool) -> io::Result<Vec<u8>> {
+pub async fn relay_frame<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    native: bool,
+) -> io::Result<Vec<u8>> {
     let mut header = [0u8; 4];
     reader.read_exact(&mut header).await?;
     let len = if native {
@@ -187,7 +222,7 @@ async fn run_stdio_relay() -> io::Result<()> {
     #[cfg(windows)]
     let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)?;
     let (mut read, mut write) = tokio::io::split(stream);
-    let (tx, mut rx) = tokio::sync::mpsc::channel::< io::Result<Vec<u8>> >(4);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<io::Result<Vec<u8>>>(4);
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         loop {
@@ -241,7 +276,10 @@ pub fn validate_executable_candidate(path: &Path) -> Result<PathBuf, String> {
             return Err("Le binaire relais n’est pas exécutable".into());
         }
         if mode & 0o022 != 0 {
-            return Err("Le binaire relais est modifiable par le groupe ou par d’autres utilisateurs".into());
+            return Err(
+                "Le binaire relais est modifiable par le groupe ou par d’autres utilisateurs"
+                    .into(),
+            );
         }
     }
     fs::canonicalize(path).map_err(|e| format!("Impossible de résoudre le chemin du relais: {e}"))
@@ -277,14 +315,15 @@ fn default_browser_manifest_dirs() -> Result<Vec<(&'static str, PathBuf)>, Strin
             ),
             ("edge", base.join("Microsoft Edge/NativeMessagingHosts")),
             ("chromium", base.join("Chromium/NativeMessagingHosts")),
+            ("firefox", base.join("Mozilla/NativeMessagingHosts")),
         ])
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        let home = std::env::var("HOME").map(PathBuf::from).map_err(|e| e.to_string())?;
         let config_root = std::env::var("XDG_CONFIG_HOME")
             .map(PathBuf::from)
-            .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .map_err(|e| e.to_string())?;
+            .unwrap_or_else(|_| home.join(".config"));
         Ok(vec![
             (
                 "chrome",
@@ -298,7 +337,11 @@ fn default_browser_manifest_dirs() -> Result<Vec<(&'static str, PathBuf)>, Strin
                 "edge",
                 config_root.join("microsoft-edge/NativeMessagingHosts"),
             ),
-            ("chromium", config_root.join("chromium/NativeMessagingHosts")),
+            (
+                "chromium",
+                config_root.join("chromium/NativeMessagingHosts"),
+            ),
+            ("firefox", home.join(".mozilla/native-messaging-hosts")),
         ])
     }
     #[cfg(windows)]
@@ -309,6 +352,7 @@ fn default_browser_manifest_dirs() -> Result<Vec<(&'static str, PathBuf)>, Strin
             ("chrome", base.join("chrome")),
             ("brave", base.join("brave")),
             ("edge", base.join("edge")),
+            ("firefox", base.join("firefox")),
         ])
     }
 }
@@ -475,31 +519,41 @@ pub fn install_manifests_in_dirs(
     let mut installed_manifests = Vec::new();
     let mut merged_origins = vec![format!("chrome-extension://{DEFAULT_EXTENSION_ID}/")];
 
-    for (_browser, dir) in dirs {
+    for (browser, dir) in dirs {
         ensure_no_symlinks_in_ancestors(root_stop, dir)?;
         fs::create_dir_all(dir)
             .map_err(|e| format!("Création du dossier {} impossible: {e}", dir.display()))?;
         ensure_no_symlinks_in_ancestors(root_stop, dir)?;
 
         let destination = dir.join(format!("{host_name}.json"));
-        let allowed_origins = collect_allowed_origins(&destination, extra_extension_id)?;
-        for origin in &allowed_origins {
-            if !merged_origins.contains(origin) {
-                merged_origins.push(origin.clone());
+        let serialized = if *browser == "firefox" {
+            let manifest = FirefoxNativeHostManifest {
+                name: host_name.to_owned(),
+                description: "FluXlock local encrypted browser relay".into(),
+                path: valid_binary.to_string_lossy().into_owned(),
+                kind: "stdio".into(),
+                allowed_extensions: vec![firefox_extension_id().to_owned()],
+            };
+            serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())? + "\n"
+        } else {
+            let allowed_origins = collect_allowed_origins(&destination, extra_extension_id)?;
+            for origin in &allowed_origins {
+                if !merged_origins.contains(origin) {
+                    merged_origins.push(origin.clone());
+                }
             }
-        }
-        let manifest = NativeHostManifest {
-            name: host_name.to_owned(),
-            description: "FluXlock local encrypted browser relay".into(),
-            path: valid_binary.to_string_lossy().into_owned(),
-            kind: "stdio".into(),
-            allowed_origins,
+            let manifest = NativeHostManifest {
+                name: host_name.to_owned(),
+                description: "FluXlock local encrypted browser relay".into(),
+                path: valid_binary.to_string_lossy().into_owned(),
+                kind: "stdio".into(),
+                allowed_origins,
+            };
+            serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())? + "\n"
         };
-        let serialized =
-            serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())? + "\n";
         write_manifest_atomically(&destination, &serialized)?;
         #[cfg(windows)]
-        register_windows_native_host(_browser, host_name, &destination)?;
+        register_windows_native_host(browser, host_name, &destination)?;
         installed_manifests.push(destination.to_string_lossy().into_owned());
     }
 
@@ -550,6 +604,7 @@ fn register_windows_native_host(
         "chrome" => "Google\\Chrome",
         "brave" => "BraveSoftware\\Brave-Browser",
         "edge" => "Microsoft\\Edge",
+        "firefox" => "Mozilla",
         _ => return Ok(()),
     };
     let subkey = format!("Software\\{vendor}\\NativeMessagingHosts\\{host_name}");
@@ -619,7 +674,7 @@ pub fn current_status() -> NativeHostStatus {
     let mut allowed_origins = vec![format!("chrome-extension://{DEFAULT_EXTENSION_ID}/")];
     let mut all_up_to_date = !dirs.is_empty() && expected_binary.is_some();
 
-    for (_browser, dir) in &dirs {
+    for (browser, dir) in &dirs {
         let path = dir.join(format!("{host_name}.json"));
         let Ok(meta) = fs::symlink_metadata(&path) else {
             all_up_to_date = false;
@@ -633,6 +688,19 @@ pub fn current_status() -> NativeHostStatus {
             all_up_to_date = false;
             continue;
         };
+        if *browser == "firefox" {
+            let Ok(parsed) = serde_json::from_str::<FirefoxNativeHostManifest>(&raw) else {
+                all_up_to_date = false;
+                continue;
+            };
+            if let Some(ref bin) = expected_binary {
+                if Path::new(&parsed.path) != bin.as_path() {
+                    all_up_to_date = false;
+                }
+            }
+            manifests.push(path.to_string_lossy().into_owned());
+            continue;
+        }
         let Ok(parsed) = serde_json::from_str::<NativeHostManifest>(&raw) else {
             all_up_to_date = false;
             continue;

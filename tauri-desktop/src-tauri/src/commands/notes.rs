@@ -17,10 +17,10 @@ use tauri::State;
 use zeroize::{Zeroize, Zeroizing};
 
 pub const MAX_NOTE_BYTES: usize = 1024 * 1024;
-pub const MAX_ATTACHMENT_BYTES: usize = 32 * 1024 * 1024;
-const MAX_BLOB_BYTES: usize = 48 * 1024 * 1024;
+/// Bound for inline JSON Base64 `attachment_data` only; file/URI/stream paths use SENC v2 without this cap.
+const MAX_INLINE_ATTACHMENT_BYTES: usize = 32 * 1024 * 1024;
 // JSON may expand a UTF-8 control byte into six ASCII bytes (e.g. \u0000).
-const MAX_BODY_JSON_BYTES: usize = 6 * MAX_NOTE_BYTES + 8192;
+pub(crate) const MAX_BODY_JSON_BYTES: usize = 6 * MAX_NOTE_BYTES + 8192;
 
 pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
@@ -67,7 +67,7 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     tx.commit().await
 }
 
-#[derive(FromRow)]
+#[derive(FromRow, Deserialize)]
 struct StoredNote {
     id: i64,
     user_id: i64,
@@ -297,16 +297,18 @@ async fn stored(db: &Database, user: i64, id: i64) -> Result<StoredNote, String>
         .map_err(|e| e.to_string())?
         .ok_or("Note introuvable".into())
 }
-fn blob_hash(path: &Path) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BLOB_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_BLOB_BYTES {
-        return Err("Pièce jointe trop volumineuse".into());
+pub(crate) fn blob_hash(path: &Path) -> Result<String, String> {
+    let mut file = crate::backup_stream::open_source(path)?;
+    let mut hasher = secure_vault_crypto::blake3::Hasher::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
     }
-    Ok(hex::encode(secure_vault_crypto::blake3_hash(&bytes)))
+    Ok(hex::encode(hasher.finalize().as_bytes()))
 }
 
 pub(crate) async fn read_detail(
@@ -344,7 +346,12 @@ pub(crate) async fn read_detail(
         let actual = tokio::task::spawn_blocking(move || blob_hash(&path))
             .await
             .map_err(|e| e.to_string())??;
-        if actual != attachment.blob_hash || file.file_size != attachment.file_size {
+        let hash_matches = actual.len() == attachment.blob_hash.len()
+            && bool::from(subtle::ConstantTimeEq::ct_eq(
+                actual.as_bytes(),
+                attachment.blob_hash.as_bytes(),
+            ));
+        if !hash_matches || file.file_size != attachment.file_size {
             return Err("L’intégrité de la pièce jointe ne peut pas être vérifiée".into());
         }
     }
@@ -359,11 +366,11 @@ pub(crate) async fn read_detail(
 
 // Uncommitted encrypted blobs are removed on error/cancellation. Crash recovery only
 // removes note-owned UUID blobs absent from secure_files, never arbitrary user files.
-struct PreparedFile {
-    path: PathBuf,
-    filename: String,
-    size: i64,
-    committed: bool,
+pub(crate) struct PreparedFile {
+    pub(crate) path: PathBuf,
+    pub(crate) filename: String,
+    pub(crate) size: i64,
+    pub(crate) committed: bool,
 }
 impl Drop for PreparedFile {
     fn drop(&mut self) {
@@ -372,11 +379,20 @@ impl Drop for PreparedFile {
         }
     }
 }
-fn prepare_file(
+pub(crate) fn prepare_file(
     dir: &Path,
     key: &SecureKey,
     filename: String,
     reader: &mut impl Read,
+) -> Result<PreparedFile, String> {
+    prepare_file_cancellable(dir, key, filename, reader, None)
+}
+pub(crate) fn prepare_file_cancellable(
+    dir: &Path,
+    key: &SecureKey,
+    filename: String,
+    reader: &mut impl Read,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<PreparedFile, String> {
     if !super::files::valid_export_name(&filename) {
         return Err("Nom de pièce jointe invalide".into());
@@ -391,15 +407,32 @@ fn prepare_file(
         committed: true,
     };
     let (size, _) = super::files::publish_new_file(&prepared.path, |output| {
-        let mut limited = reader.take(MAX_ATTACHMENT_BYTES as u64 + 1);
-        crate::crypto::encrypt_file_stream_with_hash(key, &mut limited, output, 0)
-            .map_err(|e| e.to_string())
+        if let Some(flag) = cancel {
+            let mut writer = std::io::BufWriter::with_capacity(
+                65536,
+                super::files::CancelWriter {
+                    inner: output,
+                    flag: flag.clone(),
+                },
+            );
+            let res = crate::crypto::encrypt_file_stream_with_hash(key, reader, &mut writer, 0)
+                .map_err(|e| e.to_string())?;
+            std::io::Write::flush(&mut writer).map_err(|e| e.to_string())?;
+            super::files::check_cancelled(&flag)?;
+            Ok(res)
+        } else {
+            let mut writer = std::io::BufWriter::with_capacity(65536, output);
+            let res = crate::crypto::encrypt_file_stream_with_hash(key, reader, &mut writer, 0)
+                .map_err(|e| e.to_string())?;
+            std::io::Write::flush(&mut writer).map_err(|e| e.to_string())?;
+            Ok(res)
+        }
     })?;
     prepared.committed = false;
-    if size > MAX_ATTACHMENT_BYTES as u64 {
-        return Err("La pièce jointe dépasse 32 Mio".into());
+    if size > crate::file_catalog::MAX_STREAM_PLAINTEXT_BYTES {
+        return Err("La pièce jointe dépasse la limite cryptographique SENC v2".into());
     }
-    prepared.size = size as i64;
+    prepared.size = i64::try_from(size).map_err(|_| "Taille de pièce jointe invalide")?;
     Ok(prepared)
 }
 
@@ -430,7 +463,9 @@ pub(crate) async fn recover_files(db: &Database, dir: &Path) -> Result<(), Strin
             && entry.file_type().map_err(|e| e.to_string())?.is_file()
             && !names.contains(name.as_os_str())
         {
-            std::fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+            if !crate::sync_journal::retain_file(db, &entry.path().to_string_lossy()).await? {
+                std::fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+            }
         }
     }
     Ok(())
@@ -446,7 +481,7 @@ pub(crate) async fn save_inner(
     save_with_file(state, db, key, user, request, None).await
 }
 
-async fn save_with_file(
+pub(crate) async fn save_with_file(
     state: &AppState,
     db: &Database,
     key: &SecureKey,
@@ -496,7 +531,12 @@ async fn save_with_file(
     let sources = request.attachment_file_id.is_some() as u8
         + request.attachment_path.is_some() as u8
         + request.attachment_data.is_some() as u8;
-    if sources > 1 || (request.attachment_data.is_some() != request.attachment_name.is_some()) {
+    let invalid_name_pairing = (request.attachment_data.is_some()
+        && request.attachment_name.is_none())
+        || (request.attachment_name.is_some()
+            && request.attachment_data.is_none()
+            && request.attachment_path.is_none());
+    if sources > 1 || invalid_name_pairing {
         return Err("Choisissez une seule pièce jointe".into());
     }
     let dir = super::files::files_dir(state).await?;
@@ -507,50 +547,47 @@ async fn save_with_file(
         imported
     } else if let Some(path) = request.attachment_path.as_ref() {
         let metadata = std::fs::symlink_metadata(path).map_err(|_| "Pièce jointe inaccessible")?;
-        if !metadata.is_file() || metadata.len() > MAX_ATTACHMENT_BYTES as u64 {
-            return Err("Choisissez un fichier ordinaire de 32 Mio maximum".into());
+        if !metadata.is_file()
+            || metadata.len() > crate::file_catalog::MAX_STREAM_PLAINTEXT_BYTES
+        {
+            return Err("Choisissez un fichier ordinaire valide".into());
         }
-        let filename = Path::new(path)
-            .file_name()
-            .and_then(|n| n.to_str())
+        let filename = request
+            .attachment_name
+            .as_deref()
+            .filter(|n| super::files::valid_export_name(n))
+            .or_else(|| Path::new(path).file_name().and_then(|n| n.to_str()))
+            .filter(|n| super::files::valid_export_name(n))
             .ok_or("Nom de fichier invalide")?
             .to_owned();
         let path = path.clone();
-        let key = SecureKey::from_slice(&key.to_vec());
+        let key = key.use_key(|bytes| Ok::<_, String>(SecureKey::from_slice(bytes)))?;
         let dir = dir.clone();
+        let cancelled = crate::sync_blobs::CancelWork::new();
+        let flag = cancelled.0.clone();
         Some(
             tokio::task::spawn_blocking(move || {
-                let mut options = std::fs::OpenOptions::new();
-                options.read(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.custom_flags(libc::O_NOFOLLOW);
-                }
-                let mut source = options
-                    .open(path)
-                    .map_err(|_| "Pièce jointe inaccessible")?;
-                if !source.metadata().map_err(|e| e.to_string())?.is_file() {
-                    return Err("Fichier ordinaire requis".into());
-                }
-                prepare_file(&dir, &key, filename, &mut source)
+                let mut source = crate::backup_stream::open_source(Path::new(&path))
+                    .map_err(|_| "Pièce jointe inaccessible".to_owned())?;
+                let mut buffered = std::io::BufReader::with_capacity(65536, &mut source);
+                prepare_file_cancellable(&dir, &key, filename, &mut buffered, Some(flag))
             })
             .await
             .map_err(|e| e.to_string())??,
         )
     } else if let Some(data) = request.attachment_data.as_ref() {
-        if data.len() > MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 {
-            return Err("La pièce jointe dépasse 32 Mio".into());
+        if data.len() > MAX_INLINE_ATTACHMENT_BYTES.div_ceil(3) * 4 {
+            return Err("La pièce jointe inline dépasse 32 Mio ; utilisez l’import par fichier".into());
         }
         let bytes = Zeroizing::new(STANDARD.decode(data).map_err(|_| "Pièce jointe invalide")?);
-        if bytes.len() > MAX_ATTACHMENT_BYTES {
-            return Err("La pièce jointe dépasse 32 Mio".into());
+        if bytes.len() > MAX_INLINE_ATTACHMENT_BYTES {
+            return Err("La pièce jointe inline dépasse 32 Mio ; utilisez l’import par fichier".into());
         }
         let filename = request
             .attachment_name
             .clone()
             .ok_or("Nom de fichier requis")?;
-        let key = SecureKey::from_slice(&key.to_vec());
+        let key = key.use_key(|bytes| Ok::<_, String>(SecureKey::from_slice(bytes)))?;
         let dir = dir.clone();
         Some(
             tokio::task::spawn_blocking(move || {
@@ -564,8 +601,7 @@ async fn save_with_file(
     };
     let mut tx = db.pool.begin().await.map_err(|e| e.to_string())?;
     let attachment = if let Some(file) = prepared.as_ref() {
-        let name =
-            crate::crypto::encrypt_data_secure(&file.filename, key).map_err(|e| e.to_string())?;
+        let name = "";
         let result = sqlx::query(
             "INSERT INTO secure_files(user_id, filename, file_path, file_size) VALUES (?, ?, ?, ?)",
         )
@@ -576,6 +612,14 @@ async fn save_with_file(
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+        crate::file_catalog::bind_in_transaction(
+            &mut tx,
+            key,
+            result.last_insert_rowid(),
+            user,
+            &file.filename,
+        )
+        .await?;
         let path = file.path.clone();
         let hash = tokio::task::spawn_blocking(move || blob_hash(&path))
             .await
@@ -592,11 +636,12 @@ async fn save_with_file(
             .await
             .map_err(|e| e.to_string())?
             .ok_or("Fichier introuvable dans ce coffre")?;
-        if file.file_size < 0 || file.file_size > MAX_ATTACHMENT_BYTES as i64 {
-            return Err("La pièce jointe dépasse 32 Mio".into());
+        if file.file_size < 0
+            || (file.file_size as u64) > crate::file_catalog::MAX_STREAM_PLAINTEXT_BYTES
+        {
+            return Err("Taille de pièce jointe invalide".into());
         }
-        let filename = crate::crypto::decrypt_data_secure(&file.filename, key)
-            .map_err(|_| "Nom de fichier altéré")?;
+        let filename = crate::file_catalog::read_metadata(&file, key)?.filename;
         let path = super::files::encrypted_file_path(state, &file.file_path).await?;
         let hash = tokio::task::spawn_blocking(move || blob_hash(&path))
             .await
@@ -655,6 +700,7 @@ async fn save_with_file(
             .await
             .map_err(|e| e.to_string())?;
     }
+    crate::sync_journal::finish_note(&mut tx, user, id).await?;
     // Once COMMIT starts its outcome can be ambiguous if the future is cancelled.
     // Keep the blob in that case; startup recovery safely collects true orphans.
     if let Some(file) = prepared.as_mut() {
@@ -671,6 +717,16 @@ pub async fn list_notes(
     offset: Option<i64>,
     limit: Option<i64>,
     state: State<'_, AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<NotePage, String> {
+    list_notes_service(search, offset, limit, state.inner(), context).await
+}
+
+pub(crate) async fn list_notes_service(
+    search: Option<String>,
+    offset: Option<i64>,
+    limit: Option<i64>,
+    state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<NotePage, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -767,12 +823,21 @@ pub async fn export_note_attachment(
         .ok_or("Cette note n’a pas de pièce jointe")?;
     let (file_id, hash) = (file.id, file.blob_hash.clone());
     drop(guard);
-    super::files::export_file_inner(file_id, output_path, &state, app_handle, Some(hash)).await
+    drop(_lifecycle);
+    super::files::export_file_inner(file_id, output_path, &state, app_handle, Some(hash), context).await
 }
 #[tauri::command]
 pub async fn get_note(
     id: i64,
     state: State<'_, AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<NoteDetail, String> {
+    get_note_service(id, state.inner(), context).await
+}
+
+pub(crate) async fn get_note_service(
+    id: i64,
+    state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<NoteDetail, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -788,12 +853,71 @@ pub async fn get_note(
     )
     .await
 }
+#[allow(dead_code)]
+fn validate_selected_attachment<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    path: &str,
+) -> Result<(), String> {
+    use tauri_plugin_fs::FsExt;
+    if !app.fs_scope().is_allowed(path) {
+        return Err("Sélectionnez la pièce jointe avec le sélecteur de fichiers.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn save_note(
-    request: SaveNoteRequest,
+    mut request: SaveNoteRequest,
+    app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<i64, String> {
+    if let Some(raw_path) = request.attachment_path.take() {
+        if request.attachment_file_id.is_some() || request.attachment_data.is_some() {
+            return Err("Choisissez une seule pièce jointe".into());
+        }
+        let lifecycle = crate::vault::access_owned(&state, &context).await?;
+        let user = crate::validate_session(&state).await?;
+        if crate::security_monitor::get_security_monitor().is_readonly().await {
+            return Err("Le coffre est en lecture seule".into());
+        }
+        let explicit_name = request.attachment_name.take();
+        let (mut source_file, resolved_name, known_size) =
+            super::files::resolve_picker_file(&app_handle, &raw_path, explicit_name.as_deref())?;
+        if let Some(size) = known_size {
+            if size > crate::file_catalog::MAX_STREAM_PLAINTEXT_BYTES {
+                return Err("La pièce jointe dépasse la limite cryptographique SENC v2".into());
+            }
+        }
+        let key = crate::get_or_fetch_vault_key(&state, user).await?;
+        let dir = super::files::files_dir(&state).await?;
+        let key_copy = key.use_key(|bytes| Ok::<_, String>(SecureKey::from_slice(bytes)))?;
+        let cancelled = crate::sync_blobs::CancelWork::new();
+        let flag = cancelled.0.clone();
+        let (prepared_res, _lifecycle) = tokio::task::spawn_blocking(move || {
+            let mut buffered = std::io::BufReader::with_capacity(65536, &mut source_file);
+            let res = prepare_file_cancellable(&dir, &key_copy, resolved_name, &mut buffered, Some(flag));
+            (res, lifecycle)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let prepared = prepared_res?;
+        let _lifecycle = crate::vault::access(&state, &context).await?;
+        let guard = state.db.lock().await;
+        return save_with_file(
+            &state,
+            guard.as_ref().ok_or("Base indisponible")?,
+            &key,
+            user,
+            &request,
+            Some(prepared),
+        )
+        .await;
+    }
+    save_note_service(request, state.inner(), context).await
+}
+
+pub(crate) async fn save_note_service(request:SaveNoteRequest,state:&AppState,context:crate::vault::VaultContext)->Result<i64,String>{
     let _lifecycle = crate::vault::access(&state, &context).await?;
     let user = crate::validate_session(&state).await?;
     let key = crate::get_or_fetch_vault_key(&state, user).await?;
@@ -812,6 +936,15 @@ pub async fn delete_note(
     id: i64,
     revision: i64,
     state: State<'_, AppState>,
+    context: crate::vault::VaultContext,
+) -> Result<(), String> {
+    delete_note_service(id, revision, state.inner(), context).await
+}
+
+pub(crate) async fn delete_note_service(
+    id: i64,
+    revision: i64,
+    state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<(), String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
@@ -846,11 +979,17 @@ pub(crate) async fn validate_restored(
     key: &SecureKey,
     staged_files: &Path,
 ) -> Result<(), String> {
-    let rows: Vec<StoredNote> = sqlx::query_as("SELECT * FROM secure_notes")
-        .fetch_all(&db.pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    let limit=((MAX_BODY_JSON_BYTES+28).div_ceil(3)*4+6) as i64;
+    let invalid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM secure_notes WHERE id<1 OR length(crypto_id)>36 OR length(encrypted_title)>? OR length(encrypted_body)>?)")
+        .bind(limit).bind(limit).fetch_one(&db.pool).await.map_err(|e|e.to_string())?;
+    if invalid{return Err("Format de note sauvegardée invalide".into());}
+    let mut after=0i64;
+    loop {
+        let rows:Vec<StoredNote>=sqlx::query_as("SELECT * FROM secure_notes WHERE id>? ORDER BY id LIMIT 1")
+            .bind(after).fetch_all(&db.pool).await.map_err(|e|e.to_string())?;
+        if rows.is_empty(){break;}
     for row in rows {
+        after=row.id;
         open(key, &row, "title", &row.encrypted_title)?;
         let body: Body = serde_json::from_slice(&open(key, &row, "body", &row.encrypted_body)?)
             .map_err(|_| "Note sauvegardée invalide")?;
@@ -884,19 +1023,19 @@ pub(crate) async fn validate_restored(
             }
         }
     }
+    }
     Ok(())
 }
 
 pub(crate) const NOTE_WIRE_MAGIC: &[u8; 8] = b"FLXNOTE1";
-pub(crate) const MAX_NOTE_WIRE_BYTES: usize = MAX_ATTACHMENT_BYTES + MAX_BODY_JSON_BYTES + 12;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PortableNote {
-    version: u8,
-    title: String,
-    body: String,
-    attachment_name: Option<String>,
-    attachment_size: usize,
+pub(crate) struct PortableNote {
+    pub(crate) version: u8,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) attachment_name: Option<String>,
+    pub(crate) attachment_size: u64,
 }
 impl Drop for PortableNote {
     fn drop(&mut self) {
@@ -908,6 +1047,50 @@ impl Drop for PortableNote {
     }
 }
 
+pub(crate) fn encode_portable_note_header(detail: &NoteDetail) -> Result<Zeroizing<Vec<u8>>, String> {
+    let attachment_size = detail
+        .attachment
+        .as_ref()
+        .map(|f| u64::try_from(f.file_size).map_err(|_| "Taille de pièce jointe invalide".to_owned()))
+        .transpose()?
+        .unwrap_or(0);
+    let metadata = PortableNote {
+        version: 1,
+        title: detail.title.clone(),
+        body: detail.body.clone(),
+        attachment_name: detail.attachment.as_ref().map(|f| f.filename.clone()),
+        attachment_size,
+    };
+    let json = Zeroizing::new(serde_json::to_vec(&metadata).map_err(|e| e.to_string())?);
+    let mut header = Zeroizing::new(Vec::with_capacity(12 + json.len()));
+    header.extend_from_slice(NOTE_WIRE_MAGIC);
+    header.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    header.extend_from_slice(&json);
+    Ok(header)
+}
+
+pub(crate) fn parse_portable_note_meta(json_bytes: &[u8]) -> Result<PortableNote, String> {
+    if json_bytes.len() > MAX_BODY_JSON_BYTES {
+        return Err("Métadonnées de note trop volumineuses ou tronquées".into());
+    }
+    let metadata: PortableNote =
+        serde_json::from_slice(json_bytes).map_err(|_| "Métadonnées de note invalides")?;
+    valid_text(&metadata.title, &metadata.body)?;
+    if metadata.version != 1
+        || metadata.attachment_size > crate::file_catalog::MAX_STREAM_PLAINTEXT_BYTES
+        || (metadata.attachment_name.is_none() && metadata.attachment_size > 0)
+    {
+        return Err("Pièce jointe de note incohérente".into());
+    }
+    if let Some(name) = metadata.attachment_name.as_deref() {
+        if !super::files::valid_export_name(name) {
+            return Err("Nom de pièce jointe invalide".into());
+        }
+    }
+    Ok(metadata)
+}
+
+#[cfg(test)]
 pub(crate) async fn pack_note(
     state: &AppState,
     db: &Database,
@@ -916,23 +1099,9 @@ pub(crate) async fn pack_note(
     id: i64,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     let detail = read_detail(state, db, key, user, id).await?;
-    let metadata = PortableNote {
-        version: 1,
-        title: detail.title.clone(),
-        body: detail.body.clone(),
-        attachment_name: detail.attachment.as_ref().map(|f| f.filename.clone()),
-        attachment_size: detail
-            .attachment
-            .as_ref()
-            .map_or(0, |f| f.file_size as usize),
-    };
-    let json = Zeroizing::new(serde_json::to_vec(&metadata).map_err(|e| e.to_string())?);
-    let mut result = Zeroizing::new(Vec::with_capacity(
-        12 + json.len() + metadata.attachment_size,
-    ));
-    result.extend_from_slice(NOTE_WIRE_MAGIC);
-    result.extend_from_slice(&(json.len() as u32).to_le_bytes());
-    result.extend_from_slice(&json);
+    let mut result = encode_portable_note_header(&detail)?;
+    let header_len = result.len();
+    let expected_att = detail.attachment.as_ref().map_or(0usize, |f| f.file_size as usize);
     if let Some(attachment) = detail.attachment.as_ref() {
         let file = db
             .get_secure_file(attachment.id, user)
@@ -941,28 +1110,33 @@ pub(crate) async fn pack_note(
             .ok_or("Pièce jointe absente")?;
         let path = super::files::encrypted_file_path(state, &file.file_path).await?;
         let hash = attachment.blob_hash.clone();
-        let key = SecureKey::from_slice(&key.to_vec());
+        let key = key.use_key(|bytes| Ok::<_, String>(SecureKey::from_slice(bytes)))?;
         result = tokio::task::spawn_blocking(move || {
             let mut output = NoteTransferWriter { bytes: result };
-            super::files::decrypt_verified_into(&path, &key, &mut output, &hash)?;
+            crate::file_catalog::decrypt_verified_note_into(
+                &file,
+                &path,
+                &key,
+                &mut output,
+                &hash,
+            )?;
             Ok::<_, String>(output.bytes)
         })
         .await
         .map_err(|e| e.to_string())??;
-        if result.len() != 12 + json.len() + metadata.attachment_size {
+        if result.len() != header_len + expected_att {
             return Err("Taille de pièce jointe incohérente".into());
         }
     }
     Ok(result)
 }
+#[cfg(test)]
 struct NoteTransferWriter {
     bytes: Zeroizing<Vec<u8>>,
 }
+#[cfg(test)]
 impl std::io::Write for NoteTransferWriter {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if self.bytes.len().saturating_add(data.len()) > MAX_NOTE_WIRE_BYTES {
-            return Err(std::io::Error::other("Note trop volumineuse"));
-        }
         self.bytes.extend_from_slice(data);
         Ok(data.len())
     }
@@ -971,6 +1145,7 @@ impl std::io::Write for NoteTransferWriter {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn receive_note(
     state: &AppState,
     db: &Database,
@@ -978,28 +1153,20 @@ pub(crate) async fn receive_note(
     user: i64,
     bytes: &[u8],
 ) -> Result<i64, String> {
-    if bytes.len() < 12 || bytes.len() > MAX_NOTE_WIRE_BYTES || !bytes.starts_with(NOTE_WIRE_MAGIC)
-    {
+    if bytes.len() < 12 || !bytes.starts_with(NOTE_WIRE_MAGIC) {
         return Err("Format de transfert Notes invalide".into());
     }
     let len = u32::from_le_bytes(bytes[8..12].try_into().map_err(|_| "En-tête invalide")?) as usize;
     if len > MAX_BODY_JSON_BYTES || len > bytes.len() - 12 {
         return Err("Métadonnées de note trop volumineuses ou tronquées".into());
     }
-    let metadata: PortableNote = serde_json::from_slice(&bytes[12..12 + len])
-        .map_err(|_| "Métadonnées de note invalides")?;
-    valid_text(&metadata.title, &metadata.body)?;
+    let metadata = parse_portable_note_meta(&bytes[12..12 + len])?;
     let attachment_bytes = &bytes[12 + len..];
-    if metadata.version != 1
-        || metadata.attachment_size > MAX_ATTACHMENT_BYTES
-        || attachment_bytes.len() != metadata.attachment_size
-        || (metadata.attachment_name.is_none() && !attachment_bytes.is_empty())
-    {
+    if attachment_bytes.len() as u64 != metadata.attachment_size {
         return Err("Pièce jointe de note incohérente".into());
     }
     let prepared = if let Some(name) = metadata.attachment_name.as_ref() {
         let dir = super::files::files_dir(state).await?;
-        // Encrypt directly from the bounded receive buffer; no plaintext staging file.
         Some(prepare_file(
             &dir,
             key,
@@ -1024,3 +1191,49 @@ pub(crate) async fn receive_note(
 
 #[cfg(test)]
 mod tests;
+
+/// Portable sync preserves the note text and the stable attachment identity;
+/// numeric IDs, revisions and AEAD contexts are always rebuilt at destination.
+pub(crate) fn sync_plain(raw:&serde_json::Value,key:&SecureKey)->Result<serde_json::Value,String>{
+    let note:StoredNote=serde_json::from_value(raw.clone()).map_err(|_|"Instantané de note invalide")?;
+    let title=Zeroizing::new(String::from_utf8(open(key,&note,"title",&note.encrypted_title)?.to_vec()).map_err(|_|"Titre invalide")?);
+    let body:Body=serde_json::from_slice(&open(key,&note,"body",&note.encrypted_body)?).map_err(|_|"Contenu de note invalide")?;
+    let attachment=match body.attachment.as_ref(){
+        None=>serde_json::Value::Null,
+        Some(file)=>{
+            if raw["__attachment"]["id"].as_i64()!=Some(file.id) || raw["__attachment"]["file_size"].as_i64()!=Some(file.file_size){return Err("Rattachement de note incohérent".into());}
+            let uuid=raw["__attachment_uuid"].as_str().filter(|id|crate::sync_journal::valid_id(id)).ok_or("Pièce jointe sans identité stable")?;
+            serde_json::json!(uuid)
+        }
+    };
+    Ok(serde_json::json!({"title":title.as_str(),"body":body.text,"attachment":attachment}))
+}
+
+pub(crate) async fn sync_write(
+    conn:&mut sqlx::SqliteConnection,key:&SecureKey,user:i64,id:Option<i64>,title:&str,text:&str,attachment_id:Option<i64>,
+)->Result<i64,String>{
+    valid_text(title,text)?;
+    let attachment=if let Some(file_id)=attachment_id{
+        let file:crate::database::SecureFile=sqlx::query_as("SELECT * FROM secure_files WHERE id=? AND user_id=?").bind(file_id).bind(user).fetch_one(&mut *conn).await.map_err(|_|"Pièce jointe absente")?;
+        if file.file_size<0 || (file.file_size as u64)>crate::file_catalog::MAX_STREAM_PLAINTEXT_BYTES{return Err("Taille de pièce jointe invalide".into());}
+        let name=crate::file_catalog::read_metadata(&file,key)?.filename;
+        let path=file.file_path.clone();
+        let hash=tokio::task::spawn_blocking(move||blob_hash(Path::new(&path))).await.map_err(|e|e.to_string())??;
+        Some(NoteAttachment{id:file_id,filename:name,file_size:file.file_size,blob_hash:hash})
+    }else{None};
+    let (id,identity,revision)=if let Some(id)=id{
+        let old:StoredNote=sqlx::query_as("SELECT * FROM secure_notes WHERE id=? AND user_id=?").bind(id).bind(user).fetch_one(&mut *conn).await.map_err(|_|"Note absente")?;
+        (id,old.crypto_id,old.revision.checked_add(1).ok_or("Version de note épuisée")?)
+    }else{
+        let identity=uuid::Uuid::new_v4().to_string();
+        let id=sqlx::query("INSERT INTO secure_notes(user_id,crypto_id,encrypted_title,encrypted_body,revision,format_version) VALUES(?,?,'','',1,1)").bind(user).bind(&identity).execute(&mut *conn).await.map_err(|e|e.to_string())?.last_insert_rowid();
+        (id,identity,1)
+    };
+    let body=Zeroizing::new(serde_json::to_vec(&Body{text:text.into(),attachment:attachment.clone()}).map_err(|_|"Contenu invalide")?);
+    let title=seal(key,&identity,user,id,revision,"title",title.as_bytes())?;
+    let body=seal(key,&identity,user,id,revision,"body",&body)?;
+    sqlx::query("UPDATE secure_notes SET encrypted_title=?,encrypted_body=?,revision=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?").bind(title).bind(body).bind(revision).bind(id).bind(user).execute(&mut *conn).await.map_err(|e|e.to_string())?;
+    sqlx::query("DELETE FROM note_attachments WHERE note_id=? AND user_id=?").bind(id).bind(user).execute(&mut *conn).await.map_err(|e|e.to_string())?;
+    if let Some(file)=attachment{sqlx::query("INSERT INTO note_attachments VALUES(?,?,?)").bind(id).bind(user).bind(file.id).execute(&mut *conn).await.map_err(|e|e.to_string())?;}
+    Ok(id)
+}

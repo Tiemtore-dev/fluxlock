@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, truncate, writeFile, rm, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const require = createRequire(import.meta.url)
 const { chromium } = require(process.env.FLUXLOCK_PLAYWRIGHT || 'playwright-core')
@@ -28,10 +30,23 @@ try {
       let paired = false
       const date = '2026-11-19T00:00:00Z'
       window.__calls = []
+      if (sessionStorage.getItem('test-updater')) window.AndroidUpdater = {
+        checkForUpdate: (id) => window.__updaterResolve(id, JSON.stringify({ available: false, currentVersion: '2.5.0' })),
+        getDownloadStatus: () => JSON.stringify({ state: 'ready', version: '2.5.1' }),
+        startDownload: () => 'ok',
+        installUpdate: () => 'needs_permission',
+      }
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} }
       window.__TAURI_INTERNALS__ = {
         transformCallback: () => ++callbacks,
         invoke: async (command, args) => {
+          if (command === 'append_backup_import') {
+            if (args.data.length > 65536 || args.offset !== (window.__importOffset || 0)) throw new Error('Bloc invalide')
+            if (window.__failImport && args.offset >= 65536) throw new Error('Panne synthétique')
+            window.__importOffset = args.offset + args.data.length
+            window.__calls.push([command, { offset: args.offset, length: args.data.length }])
+            return window.__importOffset
+          }
           window.__calls.push([command, args])
           switch (command) {
             case 'init_local_db': return 'ready'
@@ -39,9 +54,10 @@ try {
             case 'has_existing_user': return account
             case 'check_login_delay': return 0
             case 'check_biometric': return {
-              enrolled: true, available: true, requires_password: false,
+              enrolled: !window.__bioDisabled, available: true, requires_password: false,
               enrolled_username: 'compte-test', biometric_type: 'touchid', failed_attempts: 0,
             }
+            case 'disable_biometric': window.__bioDisabled = true; return
             case 'local_register':
               account = true
               sessionStorage.setItem('test-account', 'present')
@@ -59,11 +75,25 @@ try {
               return { success: true, user_id: 4, token: 'test-session', username: 'compte-test' }
             case 'local_logout': authenticated = false; return
             case 'check_auto_lock': return { locked: !authenticated }
+            case 'list_notes': return { items: [{ id: 22, title: 'Carnet de voyage', revision: 1, has_attachment: true, created_at: date, updated_at: '2026-11-19 10:00:00' }], total: 1 }
+            case 'get_note': return { id: 22, title: 'Carnet de voyage', body: 'Données de démonstration.\n\nItinéraire et documents à garder à portée de main.', revision: 1, attachment: { id: 8, filename: 'Facture de test.pdf', file_size: 1248 } }
+            case 'get_payment_cards': return [{ id: 3, title: 'Carte personnelle', cardholder_name: 'Alice Exemple', brand: 'Visa', last4: '4242', exp_month: '08', exp_year: '2029', created_at: date }]
+            case 'get_identity_documents': return [{ id: 4, title: 'Passeport de test', full_name: 'Alice Exemple', doc_type: 'passport', nationality: 'FRA', expiry_date: '2030-12-01', created_at: date }]
+            case 'get_autofill_profiles': return [{ id: 10, title: 'Domicile', given_name: 'Alice', family_name: 'Exemple', organization: 'Atelier de test', email: 'alice@example.test', phone: '+33102030405', street_address: '1 rue des Exemples', postal_code: '75005', city: 'Paris', region: 'Île-de-France', country: 'FR', created_at: date }]
+            case 'generate_identity_sd_jwt': return { compact_sd_jwt: 'synthetic-header.synthetic-claims.synthetic-signature~synthetic-disclosure~' }
+            case 'get_passkeys_list': return [{ id: 5, rp_id: 'example.test', rp_name: 'Compte de test', user_name: 'alice@example.test', credential_id: 'synthetic-credential-id-0123456789', cose_algorithm: -7, sign_count: 2, created_at: date }]
+            case 'get_totp_authenticators': return [{ id: 6, source: 'standalone', issuer: 'Messagerie de test', account: 'alice@example.test', code: '123456', period: 30, valid_until_unix: Math.floor(Date.now() / 1000) + 30, digits: 6, algorithm: 'SHA1' }]
+            case 'autofill_settings': return { enabled: true, listening: true, native_host_installed: true, extension_id: 'a'.repeat(32), profiles: [{ public: 'b'.repeat(64), name: 'Brave' }] }
+            case 'ssh_agent_status': return { running: false, keys: [], requests: [], forwarding: false }
+            case 'content_sync_status': return { space: 'groupe-synthetique', peers: [], versions: 0, pending: 0, receiving: 0, conflicts: 0 }
             case 'get_passwords': return [{
-              id: 7, title: 'Messagerie de test', username: 'alice@example.org', password: 'fixture-secret', category: 'Travail', created_at: date,
+              id: 7, title: 'Messagerie de test', username: 'alice@example.org', password: 'synthetic-ciphertext', category: 'Travail', created_at: date,
             }]
+            case 'decrypt_password':
+              if (args.id !== 7 || Object.hasOwn(args, 'encrypted')) throw new Error('Fiche non autorisée')
+              return 'fixture-secret'
             case 'get_secure_files': return [
-              { id: 8, filename: 'Facture de test.pdf', file_size: 1248, mime_type: 'application/pdf', created_at: date },
+              { id: 8, legacy_binding: true, filename: 'Facture de test.pdf', file_size: 1248, mime_type: 'application/pdf', created_at: date },
               { id: 9, filename: 'Archive volumineuse.zip', file_size: 40 * 1024 * 1024, created_at: date },
             ]
             case 'get_secure_keys': return [
@@ -99,21 +129,33 @@ try {
               return { transfer_id: 'receive-fixture', safety_number: '321 654', items: [{ name: 'Facture de test.pdf' }] }
             case 'transfer_confirm_and_execute': return args.confirmed
             case 'transfer_cancel': return true
-            case 'get_security_status': return { is_readonly: false, is_locked: false, threat_level: 'none', active_threats: [] }
+            case 'get_security_status': return { is_readonly: !!window.__readonly, is_locked: false, threat_level: 'none', active_threats: [] }
             case 'get_filesystem_stats': return {
               total_events: 0, modifications: 0, creations: 0, deletions: 0,
               renames: 0, suspicious_extensions: 0, rapid_changes: 0,
               threat_level: 'none', monitored_paths: [], active_threats: [], monitoring_enabled: false,
             }
+            case 'begin_backup_import': window.__importOffset = 0; return '12345678-1234-4234-8234-123456789abc'
+            case 'finish_backup_import':
+              if (args.size !== window.__importOffset) throw new Error('Import incomplet')
+              return '/test/imported.svbackup'
+            case 'cancel_backup_import': return null
+            case 'get_backup_metadata': return { version: '3', created_at: date, username: 'compte-test', device_name: 'Mac de test', file_count: 1, password_count: 1 }
             case 'search_backups': return {
               backups: [{ path: '/test/archive.svbackup', metadata: { created_at: date, username: 'compte-test', device_name: 'Mac de test' } }],
             }
-            case 'restore_backup': throw new Error('Mot de passe de la sauvegarde incorrect')
+            case 'create_backup':
+              await new Promise((resolve) => { window.__finishBackup = resolve })
+              throw new Error('Échec de sauvegarde synthétique')
+            case 'restore_backup':
+              await new Promise((resolve) => { window.__finishRestore = resolve })
+              throw new Error('Mot de passe de la sauvegarde incorrect')
             case 'transfer_get_visibility': return false
             case 'get_system_security_status': return {}
             case 'get_isolation_mode': return isolation
             case 'toggle_isolation_mode': isolation = args.enabled; return 'Mode isolation modifié'
             case 'plugin:app|version': return '2.3.4'
+            case 'plugin:updater|check': return null
             case 'plugin:event|listen': return 1
             default: return []
           }
@@ -137,7 +179,17 @@ try {
     assert.ok(await mark.evaluate((image) => image.complete && image.naturalWidth > 0))
     const password = page.getByLabel('Mot de passe maître', { exact: true })
     await password.waitFor()
-    if (screenshots) await page.screenshot({ path: `${screenshots}/login-${width}-${colorScheme}.png` })
+    if (screenshots) {
+      await page.screenshot({ path: `${screenshots}/login-${width}-${colorScheme}.png` })
+      await page.getByText('Mot de passe oublié ?', { exact: true }).click()
+      await page.screenshot({ path: `${screenshots}/login-help-${width}-${colorScheme}.png` })
+      await page.getByText('Mot de passe oublié ?', { exact: true }).click()
+      await page.getByRole('link', { name: 'Créer un autre coffre' }).click()
+      await page.getByRole('heading', { name: 'Créer votre coffre', exact: true }).waitFor()
+      await page.screenshot({ path: `${screenshots}/registration-${width}-${colorScheme}.png`, fullPage: true })
+      await page.getByRole('link', { name: 'Retour aux coffres' }).click()
+      await login.waitFor()
+    }
     assert.equal(await page.getByLabel("Nom d'utilisateur").count(), 0)
     assert.equal(await page.getByText(/passkey/i).count(), 0)
     await password.fill('incorrect')
@@ -154,16 +206,24 @@ try {
     if (width <= 768) {
       await page.getByRole('button', { name: 'Plus', exact: true }).click()
       await page.getByRole('dialog', { name: 'Navigation' }).waitFor()
+      if (screenshots) await page.screenshot({ path: `${screenshots}/navigation-more-${width}-${colorScheme}.png` })
       await page.keyboard.press('Escape')
       await page.getByRole('dialog').waitFor({ state: 'hidden' })
     }
     const routes = [
       ['/passwords', 'Mots de passe'], ['/files', 'Fichiers chiffrés'],
+      ['/notes', 'Notes'], ['/cards', 'Cartes bancaires'], ['/identities', 'Documents d’identité'], ['/passkeys', 'Passkeys'], ['/totp', 'Authentificateur 2FA (TOTP)'],
       ['/keys', 'Clés cryptographiques'], ['/security', 'Journal de sécurité'],
       ['/system-security', 'Protection du coffre'], ['/shares', 'Fichiers partagés'],
       ['/backup', 'Sauvegardes'], ['/transfer', 'Transférer des données'],
       ['/settings', 'Paramètres'], ['/reset-vault', 'Réinitialiser le coffre'],
     ]
+    const auditSurface = async (name) => {
+      if (!process.env.FLUXLOCK_AXE || !((width === 1280 && colorScheme === 'light') || (width === 375 && colorScheme === 'dark'))) return
+      if (!await page.evaluate(() => !!window.axe)) await page.evaluate(await readFile(process.env.FLUXLOCK_AXE, 'utf8'))
+      const violations = await page.evaluate(async () => (await axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21aa'] } })).violations.map((v) => ({ id: v.id, nodes: v.nodes.map(n => n.target) })))
+      assert.deepEqual(violations, [], `${name}/${width}/${colorScheme}: accessibility`)
+    }
     const navigate = async (route) => {
       await page.evaluate((url) => {
         history.pushState(null, '', url)
@@ -176,27 +236,144 @@ try {
         .catch((error) => { throw new Error(`${width}px ${route}. ${errors.join(' ')}. ${error.message}`) })
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
       assert.ok(overflow <= 2, `${width}px ${route} déborde de ${overflow}px`)
+      await page.evaluate(() => scrollTo(0, 0))
+      await captureSurface(route.slice(1))
     }
+    async function captureSurface(name) {
+      await auditSurface(name)
+      if (!screenshots) return
+      await page.screenshot({ path: `${screenshots}/${name}-${width}-${colorScheme}.png`, fullPage: true })
+      if (width === 375) {
+        await page.screenshot({ path: `${screenshots}/${name}-${width}-${colorScheme}-viewport.png` })
+        const modal = page.locator('dialog[open] .modal-body')
+        const long = await page.evaluate(() => document.documentElement.scrollHeight > innerHeight + 10)
+        if (await modal.count()) {
+          await modal.evaluate((el) => { el.scrollTop = el.scrollHeight })
+        } else if (long) {
+          await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
+        }
+        if (await modal.count() || long) {
+          await page.screenshot({ path: `${screenshots}/${name}-${width}-${colorScheme}-bottom.png` })
+          if (await modal.count()) await modal.evaluate((el) => { el.scrollTop = 0 })
+          else await page.evaluate(() => scrollTo(0, 0))
+        }
+      }
+    }
+    for (const [route, button, title] of [
+      ['/cards', 'Nouvelle carte', 'Nouvelle carte bancaire'],
+      ['/identities', 'Nouveau document', 'Nouveau document d’identité'],
+      ['/notes', 'Nouvelle note', 'Nouvelle note'],
+      ['/passwords', 'Nouvel identifiant', 'Nouveau mot de passe'],
+      ['/keys', 'Générer une clé', 'Générer une clé'],
+      ['/totp', 'Ajouter un code 2FA', 'Ajouter un code de vérification'],
+    ]) {
+      await navigate(route)
+      await page.getByRole('button', { name: button, exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: title, exact: true })
+      await dialog.waitFor()
+      if (route === '/cards') {
+        await dialog.getByLabel('Numéro de carte', { exact: true }).fill('4111111111111111')
+        await page.keyboard.press('Escape')
+        await page.getByRole('button', { name: button, exact: true }).click()
+        assert.equal(await dialog.getByLabel('Numéro de carte', { exact: true }).inputValue(), '')
+      }
+      if (route === '/identities') {
+        await dialog.getByLabel('Numéro du document', { exact: true }).fill('SYNTHETIC-ID')
+        await page.keyboard.press('Escape')
+        await page.getByRole('button', { name: button, exact: true }).click()
+        assert.equal(await dialog.getByLabel('Numéro du document', { exact: true }).inputValue(), '')
+      }
+      if (route === '/totp') {
+        const secret = dialog.getByLabel('Clé de configuration (sous le QR code)', { exact: true })
+        await secret.fill('JBSWY3DPEHPK3PXP')
+        await page.keyboard.press('Escape')
+        await page.getByRole('button', { name: button, exact: true }).click()
+        assert.equal(await secret.inputValue(), '')
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2))
+      await captureSurface(`form-${route.slice(1)}`)
+      if (route === '/passwords') {
+        await dialog.getByRole('button', { name: 'Générer', exact: true }).click()
+        assert.equal(await dialog.getByLabel('Mot de passe', { exact: true }).getAttribute('type'), 'password')
+        await captureSurface('password-generated')
+      }
+      if (route === '/totp') {
+        await dialog.getByRole('button', { name: 'URL otpauth://', exact: true }).click()
+        await captureSurface('totp-uri')
+        await dialog.getByRole('button', { name: 'QR code ou migration', exact: true }).click()
+        await captureSurface('totp-migration')
+      }
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({ state: 'hidden' })
+    }
+    await navigate('/identities')
+    await page.getByRole('button', { name: 'Nouveau profil d’adresse', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Nouveau profil d’adresse', exact: true }).waitFor()
+    await captureSurface('profile-create')
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Modifier Domicile', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Modifier le profil d’adresse', exact: true }).waitFor()
+    await captureSurface('profile-edit')
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Attestation déclarative', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Choisir les attributs à divulguer', exact: true }).waitFor()
+    await captureSurface('attestation-claims')
+    await page.getByRole('checkbox', { name: 'Nom complet', exact: true }).check()
+    await page.getByRole('button', { name: 'Générer l’attestation', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Attestation déclarative SD-JWT', exact: true }).waitFor()
+    await captureSurface('attestation-result')
+    await page.keyboard.press('Escape')
+    await navigate('/notes')
+    await page.getByRole('button', { name: 'Ouvrir Carnet de voyage' }).click()
+    await page.getByRole('dialog', { name: 'Carnet de voyage' }).waitFor()
+    await captureSurface('note-detail')
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Modifier Carnet de voyage', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Modifier la note', exact: true }).waitFor()
+    await captureSurface('note-edit')
+    await page.getByLabel('Titre', { exact: true }).fill('Carnet de voyage modifié')
+    await page.keyboard.press('Escape')
+    await page.getByText('Abandonner les modifications non enregistrées ?', { exact: true }).waitFor()
+    await captureSurface('note-discard')
+    await page.getByRole('button', { name: 'Abandonner', exact: true }).click()
+    await page.getByRole('button', { name: 'Supprimer Carnet de voyage', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Supprimer la note', exact: true }).waitFor()
+    await captureSurface('note-delete')
+    await page.keyboard.press('Escape')
     await navigate('/passwords')
     await page.getByRole('button', { name: 'Modifier Messagerie de test' }).click()
     const edit = page.getByRole('dialog', { name: 'Modifier le mot de passe' })
+    assert.equal(await edit.getByLabel('Mot de passe', { exact: true }).inputValue(), 'fixture-secret')
     assert.equal(await edit.getByLabel('Mot de passe', { exact: true }).getAttribute('type'), 'password')
+    await captureSurface('password-edit')
     await page.keyboard.press('Escape')
     await edit.waitFor({ state: 'hidden' })
     assert.ok(await page.getByRole('button', { name: 'Modifier Messagerie de test' }).evaluate((button) => button === document.activeElement))
 
+    await page.getByRole('button', { name: 'Exporter un CSV', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Exporter les mots de passe', exact: true }).waitFor()
+    await captureSurface('csv-export')
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Importer un CSV', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Importer des mots de passe', exact: true }).waitFor()
+    await captureSurface('csv-import')
+    await page.keyboard.press('Escape')
     await navigate('/keys')
     await page.getByRole('button', { name: 'Consulter Clé de test' }).click()
     await page.getByRole('dialog', { name: 'Détails de la clé' }).waitFor()
+    await captureSurface('key-detail')
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'Importer une clé', exact: true }).click()
     await page.getByLabel('Données de la clé').waitFor()
+    await captureSurface('key-import')
     await page.keyboard.press('Escape')
 
     await navigate('/files')
     await page.getByRole('button', { name: 'Exporter Facture de test.pdf' }).waitFor()
+    await page.getByText(/Ancien format : la liaison entre ce nom et son contenu/).waitFor()
     await page.getByRole('button', { name: 'Ajouter un fichier' }).click()
     await page.getByRole('dialog', { name: 'Ajouter un fichier' }).waitFor()
+    await captureSurface('file-add')
     await page.keyboard.press('Escape')
     await page.locator('.workspace-header').getByRole('link', { name: 'Fichiers partagés' }).click()
     await page.getByRole('button', { name: 'Expirés', exact: true }).click()
@@ -211,15 +388,61 @@ try {
     assert.equal(await page.getByText('Connexion réussie', { exact: true }).count(), 0)
     await page.locator('.workspace-header').getByRole('link', { name: 'Protection du coffre' }).click()
     await page.getByRole('button', { name: 'Activer la surveillance' }).waitFor()
+    await page.evaluate(() => { window.__readonly = true })
+    await page.getByRole('button', { name: 'Actualiser', exact: true }).click()
+    await page.getByRole('button', { name: 'Désactiver la lecture seule', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Désactiver la lecture seule', exact: true }).waitFor()
+    await captureSurface('readonly-confirmation')
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => { window.__readonly = false })
+    await page.getByRole('button', { name: 'Actualiser', exact: true }).click()
 
     await navigate('/backup')
+    const backupPassword = page.getByLabel('Mot de passe maître', { exact: true })
+    await backupPassword.fill('mot de passe sauvegarde synthétique')
+    await page.getByRole('button', { name: 'Créer la sauvegarde', exact: true }).click()
+    await page.waitForFunction(() => !!window.__finishBackup)
+    assert.equal(await backupPassword.inputValue(), '', 'password retained during encryption')
+    await page.evaluate(() => window.__finishBackup())
+    await page.getByText('Erreur : Error: Échec de sauvegarde synthétique', { exact: true }).waitFor()
+    assert.equal(await backupPassword.inputValue(), '')
+    if (width === 1280 && colorScheme === 'dark') {
+      await page.evaluate(() => {
+        window.AndroidStorage = { saveText: () => 'ok:fixture', saveFile: () => 'ok:fixture' }
+        Blob.prototype.text = function () { throw new Error('Whole-file text read forbidden') }
+        const original = Blob.prototype.arrayBuffer
+        Blob.prototype.arrayBuffer = function () {
+          if (this.size > 65536) throw new Error('Whole-file binary read forbidden')
+          return original.call(this)
+        }
+      })
+      const dir = await mkdtemp(join(tmpdir(), 'fluxlock-backup-ui-'))
+      const source = join(dir, 'large.svbackup')
+      try {
+        await writeFile(source, ''); await truncate(source, 80 * 1024 * 1024)
+        await page.locator('input[type=file]').setInputFiles(source)
+        await page.getByRole('button', { name: 'Restaurer imported.svbackup' }).waitFor({ timeout: 120000 })
+        const stats = await page.evaluate(() => ({ bytes: window.__importOffset, chunks: window.__calls.filter(([n]) => n === 'append_backup_import').length }))
+        assert.equal(stats.bytes, 80 * 1024 * 1024); assert.equal(stats.chunks, 1280)
+        await page.evaluate(() => { window.__failImport = true })
+        await page.locator('input[type=file]').setInputFiles(source)
+        await page.waitForFunction(() => window.__calls.some(([n]) => n === 'cancel_backup_import'))
+        assert.equal(await page.evaluate(() => window.__calls.filter(([n]) => n === 'finish_backup_import').length), 1)
+        console.log('Backup Android UI: 80 MiB imported in 1280 chunks; whole-file reads forbidden; interrupted import canceled. Native IPC mocked.')
+      } finally { await rm(dir, { recursive: true, force: true }) }
+    }
     await page.getByRole('button', { name: 'Restaurer archive.svbackup' }).click()
     const restore = page.getByRole('dialog', { name: 'Restaurer une sauvegarde' })
     await restore.getByLabel('Mot de passe de la sauvegarde').fill('mot de passe archive')
     assert.ok(await restore.getByRole('button', { name: 'Restaurer et remplacer' }).isDisabled())
     await restore.getByLabel('Mot de passe du coffre actuel').fill('mot de passe actuel')
     await restore.getByRole('button', { name: 'Restaurer et remplacer' }).click()
+    await page.waitForFunction(() => !!window.__finishRestore)
+    assert.equal(await restore.getByLabel('Mot de passe de la sauvegarde').inputValue(), '')
+    assert.equal(await restore.getByLabel('Mot de passe du coffre actuel').inputValue(), '')
+    await page.evaluate(() => window.__finishRestore())
     await restore.getByRole('alert').waitFor()
+    await captureSurface('backup-restore-error')
     assert.equal(await restore.getByLabel('Mot de passe de la sauvegarde').inputValue(), '')
     assert.ok(await page.evaluate(() => window.__calls.some(([name, args]) => name === 'restore_backup' &&
       args.request.backup_path === '/test/archive.svbackup' && args.request.current_password === 'mot de passe actuel')))
@@ -240,33 +463,43 @@ try {
     await page.getByRole('button', { name: 'Générer le code' }).click()
     await page.getByText('code-fixture-envoi').waitFor()
     await page.getByText('123 456').waitFor()
+    await captureSurface('transfer-confirmation')
     await page.getByRole('button', { name: 'Confirmer et envoyer' }).click()
     await page.getByRole('heading', { name: 'Données envoyées' }).waitFor()
+    await captureSurface('transfer-sent')
     assert.ok(await page.evaluate(() => window.__calls.some(([name, args]) => name === 'transfer_create_offer' &&
       args.request.item_type === 'files' && args.request.item_ids.join() === '8' && !args.request.cross_network)))
 
     const pathways = page.getByRole('navigation', { name: 'Parcours de transfert' })
     await pathways.getByRole('button', { name: 'Recevoir' }).click()
+    await captureSurface('transfer-receive')
     await page.getByLabel('Code de transfert').fill('invalide')
     await page.getByRole('button', { name: 'Rejoindre le transfert' }).click()
     await page.getByRole('alert').getByText(/Code de test invalide/).waitFor()
     await page.getByLabel('Code de transfert').fill('  code-fixture-réception  ')
     await page.getByRole('button', { name: 'Rejoindre le transfert' }).click()
     await page.getByText('321 654').waitFor()
+    await captureSurface('transfer-receive-confirmation')
     await page.getByRole('button', { name: 'Confirmer et recevoir' }).click()
     await page.getByRole('heading', { name: 'Données reçues' }).waitFor()
+    await captureSurface('transfer-received')
 
     await pathways.getByRole('button', { name: 'Appareils' }).click()
+    await captureSurface('transfer-devices')
     await page.getByRole('button', { name: 'Créer un code d’appairage' }).click()
+    await captureSurface('pair-create')
     await page.getByRole('button', { name: 'Créer le code d’appairage' }).click()
     await page.getByText('code-fixture-appairage').waitFor()
     await page.getByText('est appairé.', { exact: false }).waitFor()
     await page.getByRole('button', { name: 'Terminer' }).click()
     await page.getByRole('button', { name: 'Saisir un code d’appairage' }).click()
+    await captureSurface('pair-join')
     await page.getByLabel('Code d’appairage').fill('code-fixture-appairage')
     await page.getByRole('button', { name: 'Rejoindre l’appairage' }).click()
     await page.getByRole('button', { name: 'Retirer', exact: true }).waitFor()
 
+    await page.getByText('Découverte et pairs de confiance', { exact: true }).click()
+    await captureSurface('transfer-discovery')
     await navigate('/settings')
     if (colorScheme === 'dark') {
       const contrastBefore = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent'))
@@ -274,6 +507,21 @@ try {
       assert.notEqual(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent')), contrastBefore)
       await page.getByLabel('Couleur d’accent').selectOption('default')
     }
+    await page.getByRole('link', { name: 'Développeur', exact: true }).click()
+    await page.getByLabel('Chemin du dépôt Git').waitFor()
+    await captureSurface('settings-developer')
+    await page.locator('#developer-settings > summary').click()
+    await page.locator('.browser-technical > summary').first().click()
+    await page.getByText('Aide et détails de connexion', { exact: true }).click()
+    await captureSurface('browser-details')
+    await page.locator('.browser-technical > summary').first().click()
+    await page.getByText('Aide et détails de connexion', { exact: true }).click()
+    await page.getByRole('button', { name: 'Désactiver', exact: true }).click()
+    await page.getByRole('button', { name: 'Activer la biométrie', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Activer la biométrie', exact: true }).waitFor()
+    await captureSurface('biometric-enrollment')
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => { window.__bioDisabled = false })
     await page.getByLabel('Verrouiller après une période d’inactivité').uncheck()
     await page.getByRole('button', { name: 'Enregistrer le délai' }).click()
     await page.getByText('Verrouillage automatique enregistré').waitFor()
@@ -289,6 +537,7 @@ try {
     await navigate('/reset-vault')
     await page.getByRole('button', { name: 'Continuer vers la confirmation' }).click()
     await page.getByLabel('Phrase de confirmation').fill('SUPPRIMER TOUT')
+    await captureSurface('reset-confirmation')
     assert.ok(await page.getByRole('button', { name: 'Effacer définitivement' }).isDisabled())
     await page.evaluate(() => {
       history.pushState(null, '', '/')
@@ -320,6 +569,22 @@ try {
       for (const { left, ratio, minimum } of contrast) assert.ok(ratio >= minimum, `${left} contrast ${ratio}`)
     }
     assert.deepEqual(errors, [])
+    if (width === 375 || width === 1280) {
+      await page.evaluate(() => sessionStorage.setItem('test-updater', 'ready'))
+      await page.clock.install()
+      await page.reload()
+      await page.getByLabel('Mot de passe maître', { exact: true }).fill('mot de passe test')
+      await page.getByRole('button', { name: 'Déverrouiller', exact: true }).click()
+      await page.getByRole('heading', { name: 'Votre coffre', exact: true }).waitFor()
+      await page.clock.fastForward(9000)
+      await page.getByRole('button', { name: 'Installer', exact: true }).waitFor()
+      await captureSurface('android-update-ready')
+      await page.getByRole('button', { name: 'Installer', exact: true }).click()
+      await page.getByText(/Autorisez FluXlock à installer/).waitFor()
+      await captureSurface('android-update-permission')
+      await page.getByRole('button', { name: 'Masquer', exact: true }).click()
+      await page.getByRole('button', { name: 'Installer', exact: true }).waitFor({ state: 'hidden' })
+    }
     await page.close()
   }
 
@@ -433,6 +698,7 @@ try {
   })
   await page.goto(`${baseUrl}/login`)
   await page.getByRole('link', { name: 'Créer mon coffre' }).click()
+  if (screenshots) await page.screenshot({ path: `${screenshots}/registration.png`, fullPage: true })
   await page.getByLabel('Nom du coffre', { exact: true }).fill('Personnel')
   await page.getByLabel('Nom d’utilisateur').fill('compte-test')
   await page.getByLabel('Email').fill('exemple@example.org')

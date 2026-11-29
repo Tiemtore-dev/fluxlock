@@ -22,31 +22,100 @@
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></symbol>
       <symbol id="i-alert" viewBox="0 0 24 24"><path d="m12 3 10 18H2L12 3Zm0 6v5m0 3v.01"/></symbol>
       <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="i-fingerprint" viewBox="0 0 24 24"><path d="M8 12a4 4 0 0 1 8 0c0 4-1 7-3 10M4 12a8 8 0 0 1 16 0c0 3-.3 5-1 7M8 16c0 2-.5 4-1.5 5M12 12c0 4-.5 7-2 10M4 16c0 1-.2 2-.5 3M6 5a10 10 0 0 1 12 0"/></symbol>
       <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8 12 3 3 5-6"/></symbol>
+      <symbol id="i-card" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/></symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1V10Z"/></symbol>
+      <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2m-3 3 3 3m-5-1 2 2"/></symbol>
+      <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
     </defs>
   </svg>
   <a class="skip-link" href="#main">Aller au remplissage</a>
   <div class="popup-shell">
     <header class="brand-header">
-      <div class="brand"><img src="icons/128.png" alt="" width="32" height="32"><div><h1>FluXlock</h1><p>Remplissage sécurisé</p></div></div>
-      <span class="local-label"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Local</span>
+      <div class="brand"><img src="icons/128.png" alt="" width="30" height="30"><div><h1>FluXlock</h1><p>Remplissage sécurisé</p></div></div>
+      <div class="header-tools">
+        <button id="open-sidepanel" class="icon-button" type="button" title="Épingler dans le panneau latéral" aria-label="Épingler dans le panneau latéral" hidden><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button>
+        <label class="theme-control"><span class="visually-hidden">Apparence</span><select id="appearance" aria-label="Apparence"><option value="system">Système</option><option value="light">Clair</option><option value="dark">Sombre</option></select></label>
+      </div>
     </header>
     <main id="main" tabindex="-1">
-      <section class="site-card" aria-labelledby="site-label">
-        <span class="site-icon"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg></span>
-        <div class="site-copy"><p id="site-label" class="eyebrow">Site actuel</p><p id="origin" dir="ltr">Vérification du site…</p></div>
+      <section id="pending-save" class="pending-save" aria-labelledby="pending-title" hidden>
+        <h2 id="pending-title">Enregistrer cette saisie ?</h2>
+        <p>Site de la saisie : <strong id="pending-origin" dir="ltr"></strong></p>
+        <p>Compte : <span id="pending-username" dir="auto"></span></p>
+        <p>Confirmez votre identité pour choisir directement ici la fiche à enregistrer, sans quitter le navigateur.</p>
+        <div class="actions">
+          <button id="pending-accept" class="button button-primary" type="button">Enregistrer dans FluXlock</button>
+          <button id="pending-discard" class="button button-secondary" type="button">Pas cette fois</button>
+          <button id="pending-never" class="text-button" type="button">Ne plus proposer pour ce site</button>
+        </div>
       </section>
+
+      <section id="site-panel" class="site-card" aria-labelledby="site-label">
+        <span class="site-icon"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg></span>
+        <div class="site-copy"><p id="site-label" class="site-label">Site actuel</p><p id="origin" dir="ltr">Vérification du site…</p></div>
+        <span id="context-badge" class="context-badge" hidden></span>
+      </section>
+
+      <section id="totp-banner" class="continuity-banner" aria-label="Continuité 2FA" hidden>
+        <div class="continuity-copy">
+          <strong id="totp-banner-title">Code 2FA prêt</strong>
+          <p id="totp-banner-desc">Continuité active après connexion.</p>
+        </div>
+        <div class="continuity-actions">
+          <button id="fill-totp-fast" class="chip-button chip-primary" type="button">Remplir 2FA</button>
+          <button id="copy-totp-fast" class="chip-button" type="button">Copier</button>
+        </div>
+      </section>
+
       <ol id="steps" class="steps" aria-label="Étapes du remplissage">
         <li data-step="1" aria-current="step"><span>1</span><span class="step-label">Authentifier</span></li>
         <li data-step="2"><span>2</span><span class="step-label">Choisir</span></li>
         <li data-step="3"><span>3</span><span class="step-label">Remplir</span></li>
       </ol>
-      <section class="state-panel" aria-labelledby="state-title" data-state="idle">
+
+      <section id="state-panel" class="state-panel" aria-labelledby="state-title" data-state="idle">
         <span id="state-symbol" class="state-symbol"><svg class="icon" aria-hidden="true"><use id="state-icon" href="#i-lock"/></svg></span>
-        <div class="state-copy"><div class="state-title-row"><h2 id="state-title">Remplir ce site</h2><span id="count" class="count"></span></div><p id="status" role="status">Authentifiez-vous dans FluXlock pour choisir votre compte.</p></div>
-        <div id="fingerprint-panel" class="fingerprint-panel" hidden><p class="eyebrow">Empreinte de connexion</p><code id="fingerprint" dir="ltr"></code><p>Elle doit être identique dans l’application.</p></div>
+        <div class="state-copy"><div class="state-title-row"><h2 id="state-title">Remplir ce site</h2><span id="count" class="count"></span></div><p id="status" role="status">Authentifiez-vous pour remplir ce site directement ici.</p></div>
+        <div id="fingerprint-panel" class="fingerprint-panel" hidden><p>Empreinte à comparer</p><code id="fingerprint" dir="ltr"></code><p>Elle doit être identique dans l’application.</p></div>
       </section>
+
       <div id="error-panel" class="error-panel" hidden><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><p id="error" role="alert"></p></div>
+
+      <section id="save-review-section" class="review-section" aria-labelledby="save-review-heading" hidden>
+        <h3 id="save-review-heading" class="visually-hidden">Choix de la fiche à enregistrer</h3>
+        <label class="field-label" for="save-review-username">Identifiant à enregistrer</label>
+        <input id="save-review-username" class="text-input" type="text" maxlength="1024" autocomplete="off">
+        <div id="save-candidates" class="account-list"></div>
+        <button id="save-create-new" class="button button-primary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Créer une nouvelle fiche</span></button>
+      </section>
+
+      <section id="card-copy-section" class="card-copy-section" aria-labelledby="card-copy-heading" hidden>
+        <div class="card-copy-header">
+          <strong id="card-copy-heading">Carte prête en copie masquée</strong>
+          <span id="card-copy-timer" class="count"></span>
+        </div>
+        <p id="card-copy-feedback" class="card-copy-note">Presse-papiers système masqué, effacé automatiquement après 15 s.</p>
+        <div class="copy-grid">
+          <button id="copy-card-number" class="chip-button chip-primary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copier N°</span></button>
+          <button id="copy-card-expiry" class="chip-button" type="button"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Expiration</span></button>
+          <button id="copy-card-cvv" class="chip-button" type="button"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>CVV</span></button>
+          <button id="copy-card-holder" class="chip-button" type="button"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Titulaire</span></button>
+        </div>
+        <button id="end-card-copy" class="button button-secondary" type="button">Terminer et verrouiller</button>
+      </section>
+
+      <section id="related-confirm-panel" class="related-panel" aria-labelledby="related-title" hidden>
+        <strong id="related-title">Domaine associé détecté</strong>
+        <p id="related-desc"></p>
+        <div class="inline-actions">
+          <button id="related-fill-once" class="chip-button" type="button">Remplir 1 fois</button>
+          <button id="related-fill-remember" class="chip-button chip-primary" type="button">Remplir et mémoriser ce site</button>
+        </div>
+      </section>
+
       <section id="account-section" aria-labelledby="accounts-title" hidden>
         <h3 id="accounts-title" class="visually-hidden">Comptes disponibles</h3>
         <div id="accounts" class="account-list"></div>
@@ -56,23 +125,59 @@
           <button id="next" class="icon-button" type="button" aria-label="Comptes suivants"><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
         </nav>
       </section>
+
       <div class="actions">
-        <button id="start" class="button button-primary" type="button"><span id="start-label">Autoriser dans FluXlock</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+        <button id="start" class="button button-primary" type="button"><svg class="icon" aria-hidden="true"><use id="start-icon" href="#i-arrow"/></svg><span id="start-label">Autoriser dans FluXlock</span></button>
+        <button id="start-password" class="text-button password-alternative" type="button" hidden>Utiliser le mot de passe maître</button>
         <button id="confirm" class="button button-primary" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Confirmer cette empreinte</button>
       </div>
+
+      <nav id="quick-bar" class="quick-bar" aria-label="Autres remplissages">
+        <button id="quick-totp" class="quick-pill" type="button"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Code 2FA</span></button>
+        <button id="quick-passkey" class="quick-pill" type="button"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>Passkey</span></button>
+        <button id="quick-card" class="quick-pill" type="button"><svg class="icon" aria-hidden="true"><use href="#i-card"/></svg><span>Carte</span></button>
+        <button id="quick-profile" class="quick-pill" type="button"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span>Adresse</span></button>
+        <button id="quick-generate" class="quick-pill" type="button"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg><span>Générer</span></button>
+      </nav>
     </main>
     <footer>
-      <p id="security-note" class="security-note"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span>Authentification dans FluXlock.</span></p>
+      <p id="security-note" class="security-note"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span>Authentification locale à chaque usage.</span></p>
       <button id="cancel" class="button button-quiet" type="button" hidden>Annuler</button>
       <details id="connection" class="connection">
-        <summary><span><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>Plus d’options et aide</span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+        <summary><span><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>Options et aide</span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
         <div class="connection-content">
-          <h2>Passkey, Carte &amp; Capture</h2>
-          <div class="actions" style="margin-bottom: 12px">
-            <button id="start-passkey" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>Passkey WebAuthn (1-clic)</span></button>
-            <button id="start-card" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span>Remplir une carte bancaire</span></button>
-            <button id="save-captured" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Enregistrer le mot de passe saisi</span></button>
+          <h2>Préférences rapides</h2>
+          <label class="popup-choice"><input id="biometric" type="checkbox">S’authentifier en 1 geste avec la biométrie</label>
+          <p id="biometric-help">Activez d’abord la biométrie dans les paramètres de FluXlock. Le capteur de l’appareil déverrouille et remplit directement ici.</p>
+          <div class="generator-prefs">
+            <label class="field-label" for="generator-mode">Format des mots de passe générés</label>
+            <div class="inline-actions">
+              <select id="generator-mode" class="select-input" aria-label="Mode du générateur">
+                <option value="symbols">Complet avec symboles (!@#)</option>
+                <option value="alphanumeric">Alphanumérique compatible (-_)</option>
+                <option value="passphrase">Phrase secrète mémorisable</option>
+              </select>
+              <select id="generator-length" class="select-input" aria-label="Longueur générée">
+                <option value="20">20 car.</option>
+                <option value="24">24 car.</option>
+                <option value="32">32 car.</option>
+                <option value="48">48 car.</option>
+              </select>
+            </div>
           </div>
+          <h2>Actions complémentaires</h2>
+          <div class="actions">
+            <button id="start-passkey" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>Passkeys pour ce site</span></button>
+            <button id="start-card" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-card"/></svg><span>Remplir une carte bancaire</span></button>
+            <button id="start-card-copy" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copie masquée carte (Stripe / iframe)</span></button>
+            <button id="start-profile" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span>Remplir un profil d’adresse</span></button>
+            <button id="save-captured" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Enregistrer le mot de passe saisi</span></button>
+            <button id="generate" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg><span>Créer un mot de passe fort</span></button>
+          </div>
+          <h2>Propositions d’enregistrement</h2>
+          <p id="watch-description">Autorisez ce site si vous souhaitez une proposition après avoir envoyé un formulaire de connexion.</p>
+          <button id="enable-watch" class="button button-secondary" type="button">Activer pour ce site</button>
+          <button id="disable-watch" class="button button-secondary" type="button" hidden>Désactiver pour ce site</button>
           <h2>Connecter ce navigateur</h2><p>Ouvrez FluXlock et déverrouillez le coffre à connecter.</p>
           <ol class="help-steps"><li>Ouvrez <strong>Paramètres → Extension de navigateur</strong> dans FluXlock.</li><li>Choisissez <strong>Connecter un navigateur</strong>, puis connectez-vous ici.</li><li>Comparez les empreintes et confirmez dans les deux fenêtres.</li></ol>
           <button id="connect" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>Connecter ce navigateur</button>

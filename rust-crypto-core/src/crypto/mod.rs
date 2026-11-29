@@ -20,6 +20,7 @@ pub mod vault;
 // ═══ Modules legacy (rétrocompatibilité v1) ═══
 pub mod aes_gcm;
 pub mod chacha;
+pub mod legacy_backup;
 
 // ═══ Exports publics v2 ═══
 pub use vault::{encrypt_vault, decrypt_vault, decrypt_vault_checked, SealedVault, VaultData, VaultEntry, VaultMeta, CipherAlgo};

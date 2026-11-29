@@ -5,13 +5,22 @@ import { Plus, Edit2, Trash2, RefreshCw, ShieldAlert, Download, Upload, Fingerpr
 import { invoke, captureVaultContext } from '../lib/vault-context'
 import { hasAndroidKeystore } from '../lib/android-biometric'
 import { hasAndroidStorage, saveTextToPublic } from '../lib/public-storage'
-import { passwords, csvIO, biometric, type Password, type EntryAction, type ImportCsvResponse } from '../lib/vault-service'
+import { passwords, csvIO, biometric, type Password, type EntryAction, type ImportCsvResponse, type TotpOutput } from '../lib/vault-service'
 import { useAuthStore } from '../stores/authStore'
 import { WorkspacePage } from '../design-system/layouts'
 import { Button, Input, Spinner, Badge } from '../design-system/atoms'
 import { SearchBar, PasswordField, PasswordStrength, Modal } from '../design-system/molecules'
 import { useToast } from '../design-system/organisms'
 import { useClipboard } from '../hooks/useClipboard'
+import { useRevealedSecrets } from '../hooks/useRevealedSecrets'
+
+type LinkedTotpCode = Pick<TotpOutput, 'code' | 'period' | 'digits' | 'valid_until_unix'>
+function currentTotp(code: LinkedTotpCode, now = Math.floor(Date.now() / 1000)) {
+  return Number.isSafeInteger(code.valid_until_unix) && Number.isSafeInteger(code.period) &&
+    code.period > 0 && Number.isInteger(code.digits) && code.digits >= 6 && code.digits <= 8 &&
+    typeof code.code === 'string' && code.code.length === code.digits && /^\d+$/.test(code.code) &&
+    now >= code.valid_until_unix - code.period && now < code.valid_until_unix
+}
 
 /** If a backend error indicates expired session, logout and redirect */
 function useSessionGuard() {
@@ -36,34 +45,14 @@ export default function PasswordsPage() {
   const [isReadonly, setIsReadonly] = useState(false)
   const [showModal, setShowModal] = useState(false)
   const [editing, setEditing] = useState<Password | null>(null)
-  const [revealed, setRevealed] = useState<Set<number>>(new Set())
-  const [decryptedSecrets, setDecryptedSecrets] = useState<Map<number, string>>(new Map())
-  const secretTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [editLoading, setEditLoading] = useState(false)
+  const editRequest = useRef<object | null>(null)
+  useEffect(() => () => { editRequest.current = null }, [])
+  const reveals = useRevealedSecrets<string>()
   const [copied, setCopied] = useState<number | null>(null)
 
-  // Auto-purge des secrets déchiffrés à la demande après 60 secondes
-  useEffect(() => {
-    if (decryptedSecrets.size === 0) return
-    if (secretTimerRef.current) clearTimeout(secretTimerRef.current)
-    secretTimerRef.current = setTimeout(() => {
-      setDecryptedSecrets(new Map())
-      setRevealed(new Set())
-    }, 60_000)
-    return () => {
-      if (secretTimerRef.current) clearTimeout(secretTimerRef.current)
-    }
-  }, [decryptedSecrets.size])
-
-  const resolvePasswordSecret = async (item: Password): Promise<string> => {
-    const cached = decryptedSecrets.get(item.id)
-    if (cached !== undefined) return cached
-    if (item.password && !item.password.startsWith('v2:')) {
-      return item.password
-    }
-    const plain = await passwords.decrypt(item.password)
-    setDecryptedSecrets((prev) => new Map(prev).set(item.id, plain))
-    return plain
-  }
+  const loadPasswordSecret = (item: Password): Promise<string> => passwords.decrypt(item.id)
+  const resolvePasswordSecret = async (item: Password): Promise<string> => reveals.get(item.id) ?? loadPasswordSecret(item)
   const [pwLength, setPwLength] = useState(20)
   const [pwUpper, setPwUpper] = useState(true)
   const [pwLower, setPwLower] = useState(true)
@@ -74,25 +63,34 @@ export default function PasswordsPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [url, setUrl] = useState('')
+  const [extraUrls, setExtraUrls] = useState('')
   const [notes, setNotes] = useState('')
   const [category, setCategory] = useState('')
   const [totpSecret, setTotpSecret] = useState('')
-  const [activeTotpCodes, setActiveTotpCodes] = useState<Record<number, { code: string; remaining: number }>>({})
+
+  const composeStoredUrl = () =>
+    [url.trim(), ...extraUrls.split(/[\r\n,]+/).map((u) => u.trim()).filter(Boolean)].filter(Boolean).join('\n')
+  const [activeTotpCodes, setActiveTotpCodes] = useState<Record<number, LinkedTotpCode>>({})
+  const totpRequests = useRef(new Map<number, object>())
+  const totpMounted = useRef(false)
+  useEffect(() => {
+    totpMounted.current = true
+    return () => { totpMounted.current = false; totpRequests.current.clear() }
+  }, [])
 
   useEffect(() => {
     if (Object.keys(activeTotpCodes).length === 0) return
-    const timer = setInterval(() => {
-      setActiveTotpCodes((prev) => {
-        const next: Record<number, { code: string; remaining: number }> = {}
-        for (const [k, v] of Object.entries(prev)) {
-          if (v.remaining > 1) {
-            next[Number(k)] = { code: v.code, remaining: v.remaining - 1 }
-          }
-        }
-        return next
-      })
-    }, 1000)
-    return () => clearInterval(timer)
+    const refresh = () => setActiveTotpCodes((prev) => Object.fromEntries(Object.entries(prev).filter(([, code]) => currentTotp(code))))
+    const timer = window.setInterval(refresh, 1000)
+    window.addEventListener('focus', refresh)
+    window.addEventListener('pageshow', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('pageshow', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
   }, [Object.keys(activeTotpCodes).length])
 
   // ── CSV Import/Export state ──
@@ -150,20 +148,20 @@ export default function PasswordsPage() {
   }
 
   const createMut = useMutation({
-    mutationFn: () => passwords.create({ title, username, password, url, notes, category, ...(totpSecret.trim() ? { totp_secret: totpSecret.trim() } : {}) }),
+    mutationFn: () => passwords.create({ title, username, password, url: composeStoredUrl(), notes, category, ...(totpSecret.trim() ? { totp_secret: totpSecret.trim() } : {}) }),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['passwords'] }); close(); toast('Mot de passe créé', 'success') },
     onError: handleMutError,
   })
 
   const updateMut = useMutation({
-    mutationFn: () => passwords.update({ id: editing!.id, title, username, password, url, notes, category, ...(totpSecret.trim() ? { totp_secret: totpSecret.trim() } : {}) }),
+    mutationFn: () => passwords.update({ id: editing!.id, title, username, password, url: composeStoredUrl(), notes, category, ...(totpSecret.trim() ? { totp_secret: totpSecret.trim() } : {}) }),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['passwords'] }); close(); toast('Mot de passe modifié', 'success') },
     onError: handleMutError,
   })
 
   const deleteMut = useMutation({
     mutationFn: (id: number) => passwords.delete(id),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['passwords'] }); toast('Supprimé', 'success') },
+    onSuccess: (_result, id) => { reveals.hide(id); queryClient.invalidateQueries({ queryKey: ['passwords'] }); toast('Supprimé', 'success') },
     onError: handleMutError,
   })
 
@@ -184,23 +182,37 @@ export default function PasswordsPage() {
   // Extract unique categories from the password list for filter chips
   const categories = Array.from(new Set(list.map((p) => p.category).filter(Boolean) as string[]))
 
-  const resetForm = () => { setTitle(''); setUsername(''); setPassword(''); setUrl(''); setNotes(''); setCategory(''); setTotpSecret(''); setEditing(null) }
+  const resetForm = () => { editRequest.current = null; setEditLoading(false); setTitle(''); setUsername(''); setPassword(''); setUrl(''); setExtraUrls(''); setNotes(''); setCategory(''); setTotpSecret(''); setEditing(null) }
   const close = () => { setShowModal(false); resetForm() }
   const openCreate = () => { resetForm(); setShowModal(true) }
   const openEdit = async (p: Password) => {
+    const ensureCurrent = captureVaultContext()
+    const request = {}
+    editRequest.current = request
+    reveals.hide(p.id)
     setEditing(p)
     setTitle(p.title)
     setUsername(p.username || '')
-    setUrl(p.url || '')
+    const parts = (p.url || '').split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean)
+    setUrl(parts[0] || '')
+    setExtraUrls(parts.slice(1).join('\n'))
     setNotes(p.notes || '')
     setCategory(p.category || '')
-    try {
-      const secret = await resolvePasswordSecret(p)
-      setPassword(secret)
-    } catch {
-      setPassword('')
-    }
+    setPassword('')
+    setTotpSecret('')
+    setEditLoading(true)
     setShowModal(true)
+    try {
+      const secret = await loadPasswordSecret(p)
+      if (editRequest.current !== request) return
+      ensureCurrent()
+      setPassword(secret)
+      setEditLoading(false)
+    } catch {
+      if (editRequest.current !== request) return
+      close()
+      toast('Impossible d’ouvrir cet identifiant.', 'error')
+    }
   }
 
   // ── CSV Import helpers ──
@@ -302,15 +314,20 @@ export default function PasswordsPage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
+    if (editLoading) return
     if (!title || !password) { toast('Titre et mot de passe requis', 'error'); return }
     editing ? updateMut.mutate() : createMut.mutate()
   }
 
-  const handleCopy = (text: string, id: number) => {
-    copy(text)
-    setCopied(id)
-    toast('Copié — effacé dans 30 s', 'success')
-    setTimeout(() => setCopied(null), 2000)
+  const handleCopy = async (text: string, id: number | null, ensureAllowed?: () => void) => {
+    try {
+      await copy(text, ensureAllowed)
+      setCopied(id)
+      toast('Copié. Effacement automatique tenté dans 30 s.', 'success')
+      setTimeout(() => setCopied(null), 2000)
+    } catch {
+      toast('La copie a échoué.', 'error')
+    }
   }
 
   const generatePassword = () => {
@@ -382,10 +399,23 @@ export default function PasswordsPage() {
         </div>
       </div>
       <Input label="URL" inputMode="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com" />
+      <div>
+        <label htmlFor="password-extra-urls" className="block text-xs font-medium text-tx-secondary font-body mb-1">
+          Origines HTTPS associées (optionnel — une par ligne)
+        </label>
+        <textarea
+          id="password-extra-urls"
+          value={extraUrls}
+          onChange={(e) => setExtraUrls(e.target.value)}
+          placeholder={'https://auth.example.com\nhttps://app.example.fr'}
+          rows={2}
+          className="w-full bg-input border border-bd rounded-lg px-3 py-2 text-tx-primary font-body text-sm outline-none resize-y focus:border-accent transition-colors"
+        />
+      </div>
       <Input label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Social, Email, Travail…" />
       <Input label="Clé TOTP 2FA (Base32 ou otpauth:// RFC 6238)" value={totpSecret} onChange={(e) => setTotpSecret(e.target.value)} placeholder="Ex: JBSWY3DPEHPK3PXP ou otpauth://totp/…" />
       <div>
-        <label htmlFor="password-notes" className="block text-xs font-medium text-tx-secondary font-body tracking-wide uppercase mb-1">Notes</label>
+        <label htmlFor="password-notes" className="block text-xs font-medium text-tx-secondary font-body mb-1">Notes</label>
         <textarea
           id="password-notes"
           value={notes}
@@ -412,7 +442,7 @@ export default function PasswordsPage() {
         <Button icon={Plus} onClick={openCreate} disabled={isReadonly}>Nouvel identifiant</Button>
       </>}>
       {isReadonly && <p className="workspace-error" role="status">Le coffre est en lecture seule. Les modifications sont désactivées.</p>}
-      <section className="workspace-panel workspace-stack" aria-labelledby="password-list">
+      <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="password-list">
         <h2 id="password-list">Identifiants du coffre</h2>
         <SearchBar value={search} onChange={setSearch} placeholder="Rechercher un identifiant…" />
         {categories.length > 0 && <div className="workspace-segments" role="group" aria-label="Filtrer par catégorie">
@@ -428,43 +458,46 @@ export default function PasswordsPage() {
           <p className="workspace-empty">{search || filterCategory ? 'Aucun identifiant ne correspond à votre recherche.' : 'Ajoutez votre premier identifiant ou importez un CSV.'}</p>
         ) : (
           <ul className="workspace-list">
-            {filtered.map((item) => (
+            {filtered.map((item) => {
+              const candidate = activeTotpCodes[item.id]
+              const totp = candidate && currentTotp(candidate) ? candidate : undefined
+              const remaining = totp ? totp.valid_until_unix - Math.floor(Date.now() / 1000) : 0
+              return (
               <li key={item.id} className="workspace-row">
                 <div className="workspace-row-copy">
                   <strong>{item.title}</strong>
                   {item.username && <span>{item.username}</span>}
-                  {item.url && <span>{item.url}</span>}
+                  {item.url && (() => {
+                    const urls = item.url.split(/[\r\n,]+/).map((u) => u.trim()).filter(Boolean)
+                    return (
+                      <span>
+                        {urls[0]}
+                        {urls.length > 1 ? ` (+${urls.length - 1} site${urls.length > 2 ? 's' : ''} associé${urls.length > 2 ? 's' : ''})` : ''}
+                      </span>
+                    )
+                  })()}
                   {item.category && <span>{item.category}</span>}
                   {item.has_totp && (
                     <span>
-                      {activeTotpCodes[item.id]
-                        ? `TOTP 2FA : ${activeTotpCodes[item.id].code} (${activeTotpCodes[item.id].remaining}s)`
+                      {totp
+                        ? `TOTP 2FA : ${totp.code} (${remaining}s)`
                         : '2FA TOTP (RFC 6238) actif'}
                     </span>
                   )}
                 </div>
                 <div className="workspace-secret">
-                  <PasswordField value={decryptedSecrets.get(item.id) ?? (item.password.startsWith('v2:') ? '••••••••••••' : item.password)} revealed={revealed.has(item.id)}
+                  <PasswordField value={reveals.get(item.id) ?? '••••••••••••'} revealed={reveals.get(item.id) !== undefined || reveals.isPending(item.id)}
                     onToggleReveal={async () => {
-                      if (revealed.has(item.id)) {
-                        setRevealed((previous) => {
-                          const next = new Set(previous)
-                          next.delete(item.id)
-                          return next
-                        })
-                        return
-                      }
                       try {
-                        await resolvePasswordSecret(item)
-                        setRevealed((previous) => new Set(previous).add(item.id))
-                      } catch (err) {
-                        toast('Erreur déchiffrement : ' + String(err), 'error')
+                        await reveals.toggle(item.id, () => loadPasswordSecret(item))
+                      } catch {
+                        toast('Impossible de révéler le mot de passe.', 'error')
                       }
                     }}
                     onCopy={async () => {
                       try {
                         const secret = await resolvePasswordSecret(item)
-                        handleCopy(secret, item.id)
+                        await handleCopy(secret, item.id)
                       } catch (err) {
                         toast('Erreur déchiffrement : ' + String(err), 'error')
                       }
@@ -476,19 +509,34 @@ export default function PasswordsPage() {
                       variant="secondary"
                       size="sm"
                       onClick={async () => {
+                        const ensureCurrent = captureVaultContext()
+                        const request = {}
+                        totpRequests.current.set(item.id, request)
+                        const active = () => totpMounted.current && totpRequests.current.get(item.id) === request
                         try {
                           const res = await passwords.generateTotp(item.id)
+                          if (!active()) return
+                          ensureCurrent()
+                          if (!currentTotp(res)) {
+                            toast('Le code 2FA reçu est expiré ou invalide. Réessayez.', 'error')
+                            return
+                          }
                           setActiveTotpCodes((prev) => ({
                             ...prev,
-                            [item.id]: { code: res.code, remaining: res.remaining_seconds },
+                            [item.id]: { code: res.code, period: res.period, digits: res.digits, valid_until_unix: res.valid_until_unix },
                           }))
-                          handleCopy(res.code, item.id)
-                        } catch (err) {
-                          toast('Erreur TOTP : ' + String(err), 'error')
+                          await handleCopy(res.code, null, () => {
+                            ensureCurrent()
+                            if (!active() || !currentTotp(res)) throw new Error('Copie 2FA expirée ou annulée')
+                          })
+                        } catch {
+                          if (active()) toast('Impossible de générer le code 2FA.', 'error')
+                        } finally {
+                          if (active()) totpRequests.current.delete(item.id)
                         }
                       }}
                     >
-                      {activeTotpCodes[item.id] ? `${activeTotpCodes[item.id].code} (${activeTotpCodes[item.id].remaining}s)` : 'Code 2FA'}
+                      {totp ? `${totp.code} (${remaining}s)` : 'Code 2FA'}
                     </Button>
                   )}
                   <Button variant="secondary" size="sm" icon={Edit2} onClick={() => void openEdit(item)}
@@ -498,13 +546,16 @@ export default function PasswordsPage() {
                     onClick={() => { if (confirm(`Supprimer « ${item.title} » ?`)) deleteMut.mutate(item.id) }} />
                 </div>
               </li>
-            ))}
+            )})}
           </ul>
         )}
       </section>
 
       <Modal open={showModal} onClose={close} title={editing ? 'Modifier le mot de passe' : 'Nouveau mot de passe'}>
-        {renderForm()}
+        {editLoading ? <div className="space-y-4">
+          <div role="status" className="flex items-center gap-2"><Spinner />Ouverture de l’identifiant…</div>
+          <Button variant="secondary" onClick={close}>Annuler</Button>
+        </div> : renderForm()}
       </Modal>
 
       {/* ═══ Import CSV Modal ═══ */}
@@ -512,11 +563,11 @@ export default function PasswordsPage() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
           {/* Step indicator */}
           <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)', fontFamily: 'var(--font-body)' }}>
-            <span className={`px-2 py-0.5 rounded-full ${!csvPreview ? 'bg-accent/20 text-accent-text' : 'opacity-50'}`} style={{ background: !csvPreview ? 'var(--accent-muted)' : undefined }}>1. Fichier</span>
+            <span className={`px-2 py-0.5 rounded-full ${!csvPreview ? 'bg-accent/20 text-accent-text' : 'text-tx-secondary'}`} style={{ background: !csvPreview ? 'var(--accent-muted)' : undefined }}>1. Fichier</span>
             <span>→</span>
-            <span className={`px-2 py-0.5 rounded-full ${csvPreview && !csvImportResult ? 'bg-accent/20 text-accent-text' : 'opacity-50'}`} style={{ background: csvPreview && !csvImportResult ? 'var(--accent-muted)' : undefined }}>2. Vérification</span>
+            <span className={`px-2 py-0.5 rounded-full ${csvPreview && !csvImportResult ? 'bg-accent/20 text-accent-text' : 'text-tx-secondary'}`} style={{ background: csvPreview && !csvImportResult ? 'var(--accent-muted)' : undefined }}>2. Vérification</span>
             <span>→</span>
-            <span className={`px-2 py-0.5 rounded-full ${csvImportResult ? 'bg-accent/20 text-accent-text' : 'opacity-50'}`} style={{ background: csvImportResult ? 'var(--accent-muted)' : undefined }}>3. Résultat</span>
+            <span className={`px-2 py-0.5 rounded-full ${csvImportResult ? 'bg-accent/20 text-accent-text' : 'text-tx-secondary'}`} style={{ background: csvImportResult ? 'var(--accent-muted)' : undefined }}>3. Résultat</span>
           </div>
 
           {/* ── Result screen ── */}
@@ -526,20 +577,11 @@ export default function PasswordsPage() {
               <p style={{ fontSize: 'var(--text-lg)', fontWeight: 600, color: 'var(--text-primary)', fontFamily: 'var(--font-body)' }}>
                 Import terminé
               </p>
-              <div className="grid grid-cols-3 gap-4 text-center w-full" style={{ fontFamily: 'var(--font-body)' }}>
-                <div className="p-3 rounded-lg" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)' }}>
-                  <p style={{ fontSize: 'var(--text-2xl)', fontWeight: 700, color: 'var(--success)' }}>{csvImportResult.imported_count}</p>
-                  <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>Importés</p>
-                </div>
-                <div className="p-3 rounded-lg" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)' }}>
-                  <p style={{ fontSize: 'var(--text-2xl)', fontWeight: 700, color: 'var(--warning)' }}>{csvImportResult.overwritten_count}</p>
-                  <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>Écrasés</p>
-                </div>
-                <div className="p-3 rounded-lg" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)' }}>
-                  <p style={{ fontSize: 'var(--text-2xl)', fontWeight: 700, color: 'var(--text-muted)' }}>{csvImportResult.skipped_count}</p>
-                  <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>Ignorés</p>
-                </div>
-              </div>
+              <dl className="csv-result" aria-label="Résultat de l’import">
+                <div><dt>Importés</dt><dd>{csvImportResult.imported_count}</dd></div>
+                <div><dt>Remplacés</dt><dd>{csvImportResult.overwritten_count}</dd></div>
+                <div><dt>Ignorés</dt><dd>{csvImportResult.skipped_count}</dd></div>
+              </dl>
               {csvImportResult.errors.length > 0 && (
                 <div className="w-full rounded-lg p-3 text-xs" style={{ background: 'var(--danger-muted)', border: '1px solid var(--danger)', color: 'var(--danger)', fontFamily: 'var(--font-body)' }}>
                   {csvImportResult.errors.map((e, i) => <p key={i}>{e}</p>)}
@@ -559,10 +601,10 @@ export default function PasswordsPage() {
               <div style={{ maxHeight: 340, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
                 {csvPreview.entries?.filter((e) => !e.parse_error).map((entry) => (
                   <div key={entry.index}
-                    className="rounded-lg p-3 flex flex-col gap-1"
+                    className="csv-preview-row flex flex-col gap-1"
                     style={{
                       background: 'var(--bg-surface)',
-                      border: `1px solid ${entry.is_duplicate ? 'var(--warning)' : 'var(--border)'}`,
+                      borderBottom: `1px solid ${entry.is_duplicate ? 'var(--warning)' : 'var(--border)'}`,
                       fontFamily: 'var(--font-body)',
                     }}>
                     <div className="flex items-start justify-between gap-2">
@@ -690,17 +732,17 @@ export default function PasswordsPage() {
                 <ShieldAlert size={20} style={{ color: 'var(--danger)', flexShrink: 0, marginTop: 2 }} />
                 <div>
                   <p style={{ fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--danger)' }}>Données en clair</p>
-                  <p style={{ fontSize: 'var(--text-xs)', color: 'var(--danger)', opacity: 0.8, marginTop: 2 }}>
+                  <p style={{ fontSize: 'var(--text-xs)', color: 'var(--danger)', marginTop: 2 }}>
                     Le fichier CSV exporté contiendra vos {list.length} mots de passe <strong>non chiffrés</strong>. Supprimez-le immédiatement après usage.
                   </p>
                 </div>
               </div>
 
               {/* Re-authentication */}
-              <div className="rounded-lg p-4" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)' }}>
-                <p style={{ fontSize: 'var(--text-xs)', fontWeight: 500, color: 'var(--text-secondary)', fontFamily: 'var(--font-body)', letterSpacing: 'var(--tracking-wide)', textTransform: 'uppercase', marginBottom: 'var(--space-2)' }}>Authentification requise</p>
+              <div>
                 <div className="flex flex-col gap-2">
                   <Input
+                    label="Mot de passe maître"
                     type={csvAuthVisible ? 'text' : 'password'}
                     value={csvAuthPw}
                     onChange={(e) => setCsvAuthPw(e.target.value)}

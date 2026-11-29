@@ -3,6 +3,7 @@ pub mod session;
 pub mod passwords;
 pub mod totp_cmds;
 pub mod cards;
+pub mod profiles;
 pub mod identities;
 pub mod passkeys;
 pub mod files;
@@ -21,6 +22,7 @@ pub use session::*;
 pub use passwords::*;
 pub use totp_cmds::*;
 pub use cards::*;
+pub use profiles::*;
 pub use identities::*;
 pub use passkeys::*;
 pub use files::*;
@@ -32,3 +34,6 @@ pub use biometric_cmds::*;
 pub use backup::*;
 pub use csv_io::*;
 pub use system::*;
+
+#[cfg(test)]
+mod personnel_tests;

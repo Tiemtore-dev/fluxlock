@@ -2,7 +2,6 @@ import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
 import { open, save } from '@tauri-apps/plugin-dialog'
-import { readFile, stat } from '@tauri-apps/plugin-fs'
 import { hasAndroidStorage, saveFileToPublic } from '../lib/public-storage'
 import { listen } from '@tauri-apps/api/event'
 import { invoke, captureVaultContext } from '../lib/vault-context'
@@ -43,13 +42,13 @@ const fmtDate = (d: string) =>
 
 const mimeIcon = (mime?: string) => {
   const s: React.CSSProperties = { width: 28, height: 28 }
-  if (!mime) return <FileIcon style={{ ...s, color: 'var(--text-disabled)' }} />
+  if (!mime) return <FileIcon style={{ ...s, color: 'var(--text-muted)' }} />
   if (mime.startsWith('image/')) return <Image style={{ ...s, color: 'var(--accent)' }} />
-  if (mime.startsWith('video/')) return <Film style={{ ...s, color: '#a78bfa' }} />
-  if (mime.startsWith('audio/')) return <Music style={{ ...s, color: '#34d399' }} />
-  if (mime.includes('zip') || mime.includes('compressed')) return <Archive style={{ ...s, color: '#fbbf24' }} />
-  if (mime.startsWith('text/') || mime.includes('pdf')) return <FileText style={{ ...s, color: '#f87171' }} />
-  return <FileIcon style={{ ...s, color: 'var(--text-disabled)' }} />
+  if (mime.startsWith('video/')) return <Film style={{ ...s, color: 'var(--text-muted)' }} />
+  if (mime.startsWith('audio/')) return <Music style={{ ...s, color: 'var(--text-muted)' }} />
+  if (mime.includes('zip') || mime.includes('compressed')) return <Archive style={{ ...s, color: 'var(--text-muted)' }} />
+  if (mime.startsWith('text/') || mime.includes('pdf')) return <FileText style={{ ...s, color: 'var(--text-muted)' }} />
+  return <FileIcon style={{ ...s, color: 'var(--text-muted)' }} />
 }
 
 /* ───── component ───── */
@@ -114,7 +113,7 @@ const FilesPage = () => {
   }
 
   const createMut = useMutation({
-    mutationFn: (p: string) => filesSvc.createFromPath(p),
+    mutationFn: ({ path, name }: { path: string; name?: string }) => filesSvc.createFromPath(path, name),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['secureFiles'] }); closeUpload(); toast('Fichier chiffré et ajouté', 'success') },
     onError: (e: Error) => { setUploadErr(String(e) || 'Erreur'); handleMutError('createFromPath')(e) },
   })
@@ -135,7 +134,10 @@ const FilesPage = () => {
       ensureCurrent()
       if (!sel || Array.isArray(sel)) return
       setSelectedPath(sel)
-      setSelectedName(sel.split('/').pop() || sel.split('\\').pop() || 'fichier')
+      const rawTail = sel.split('/').pop() || sel.split('\\').pop() || 'fichier'
+      let decoded = rawTail
+      try { decoded = decodeURIComponent(rawTail) } catch { /* keep raw */ }
+      setSelectedName(decoded.split(':').pop() || decoded || 'fichier')
       setUploadErr('')
     } catch (e) {
       console.error('[FilesPage] file dialog error:', e)
@@ -146,34 +148,10 @@ const FilesPage = () => {
   const handleUpload = async () => {
     if (!selectedPath) return
     const ensureCurrent = captureVaultContext()
-    setUploading(true); setShowProgress(true); setProgress(0); setProgressMsg('Préparation…'); setUploadErr('')
+    setUploading(true); setShowProgress(true); setProgress(0); setProgressMsg('Préparation du flux chiffré…'); setUploadErr('')
     try {
-      // On Android, file dialog returns content:// URIs that Rust can't open directly.
-      // Read via Tauri's fs plugin (handles content:// URIs) and send base64 to backend.
-      if (selectedPath.startsWith('content://') || selectedPath.startsWith('file://')) {
-        const fileInfo = await stat(selectedPath)
-        ensureCurrent()
-        if (fileInfo.size > 32 * 1024 * 1024) {
-          throw new Error('Sur Android, cet import accepte les fichiers de 32 Mio maximum.')
-        }
-        const bytes = await readFile(selectedPath)
-        ensureCurrent()
-        const uint8 = new Uint8Array(bytes)
-        // Chunked base64 encoding to avoid call stack overflow on large files
-        let binary = ''
-        const chunkSize = 8192
-        for (let i = 0; i < uint8.length; i += chunkSize) {
-          binary += String.fromCharCode(...uint8.subarray(i, Math.min(i + chunkSize, uint8.length)))
-        }
-        const base64 = btoa(binary)
-        const filename = selectedName || 'fichier'
-        await filesSvc.create(filename, base64)
-        qc.invalidateQueries({ queryKey: ['secureFiles'] })
-        closeUpload()
-        toast('Fichier chiffré et ajouté', 'success')
-      } else {
-        await createMut.mutateAsync(selectedPath)
-      }
+      ensureCurrent()
+      await createMut.mutateAsync({ path: selectedPath, name: selectedName || undefined })
     } catch (e) { console.error('[FilesPage] upload error:', e); setUploadErr(String(e)) }
     finally { setUploading(false) }
   }
@@ -184,8 +162,11 @@ const FilesPage = () => {
     try {
       if (hasAndroidStorage()) {
         const stagedPath = await filesSvc.decryptToPath(f.id)
-        const destination = saveFileToPublic(stagedPath, f.filename, f.mime_type || 'application/octet-stream')
-        toast(`Fichier exporté dans ${destination}`, 'success')
+        ensureCurrent()
+        try {
+          const destination = saveFileToPublic(stagedPath, f.filename, f.mime_type || 'application/octet-stream')
+          toast(`Fichier exporté dans ${destination}`, 'success')
+        } finally { await invoke('cleanup_decrypted_files') }
       } else {
         const destination = await save({ defaultPath: f.filename })
         ensureCurrent()
@@ -212,7 +193,7 @@ const FilesPage = () => {
         <div className="workspace-actions"><h2>{progressMsg}</h2><span className="workspace-label">{progress} %</span></div>
         <progress value={progress} max={100} aria-label={progressMsg || 'Opération sur un fichier'} />
       </section>}
-      <section className="workspace-panel workspace-stack" aria-labelledby="file-list">
+      <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="file-list">
         <h2 id="file-list">Documents du coffre</h2>
         <SearchBar value={search} onChange={setSearch} placeholder="Rechercher un fichier…" />
         {isLoading ? <p role="status" className="workspace-label"><Spinner size={18} /> Chargement…</p> :
@@ -228,6 +209,7 @@ const FilesPage = () => {
                 <span className="workspace-icon" aria-hidden="true">{mimeIcon(file.mime_type)}</span>
                 <div className="workspace-row-copy">
                   <strong>{file.filename}</strong>
+                  {file.legacy_binding && <p>Ancien format : la liaison entre ce nom et son contenu n’est pas authentifiée. Vérifiez le document avant de le réimporter.</p>}
                   <span>{fmtSize(file.file_size)} · {fmtDate(file.created_at)}</span>
                 </div>
                 <div className="workspace-actions">
@@ -247,7 +229,7 @@ const FilesPage = () => {
       <Modal open={showUpload} onClose={closeUpload} title="Ajouter un fichier">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
           <button onClick={handleSelect} style={{
-            width: '100%', padding: 'var(--space-6)', border: '2px dashed var(--border)', borderRadius: 'var(--radius-lg)',
+            width: '100%', padding: 'var(--space-6)', border: '1px solid var(--border-hover)', borderRadius: 'var(--radius-lg)',
             background: 'transparent', color: 'var(--text-secondary)', fontFamily: 'var(--font-body)', fontSize: 'var(--text-sm)',
             cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 'var(--space-2)',
             transition: 'border-color var(--transition-fast)',
@@ -269,7 +251,7 @@ const FilesPage = () => {
             </div>
           )}
 
-          <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-disabled)', fontFamily: 'var(--font-body)' }}>
+          <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', fontFamily: 'var(--font-body)' }}>
             Le document est chiffré dès son ajout au coffre.
           </p>
 

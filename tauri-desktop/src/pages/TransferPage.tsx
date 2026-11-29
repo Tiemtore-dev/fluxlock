@@ -15,7 +15,8 @@ function errorMessage(error: unknown) {
 }
 
 function sizeLabel(size: number) {
-  return size >= 1024 * 1024 ? `${(size / (1024 * 1024)).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mio`
+  return size >= 1024 * 1024 * 1024 ? `${(size / (1024 * 1024 * 1024)).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} Gio`
+    : size >= 1024 * 1024 ? `${(size / (1024 * 1024)).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mio`
     : size >= 1024 ? `${Math.round(size / 1024)} Kio` : `${size} octets`
 }
 
@@ -70,7 +71,6 @@ function TransferOutcome({ success, onReset, receive, error }: {
 }
 
 type Kind = 'passwords' | 'files' | 'notes'
-const MAX_FILE_BYTES = 32 * 1024 * 1024
 
 function SendTransfer({ disabled }: { disabled: boolean }) {
   const client = useQueryClient()
@@ -90,7 +90,7 @@ function SendTransfer({ disabled }: { disabled: boolean }) {
     : kind === 'notes' ? (noteItems.data?.items ?? []).map((item) => ({
       id: item.id, name: item.title, detail: item.has_attachment ? 'Avec pièce jointe' : 'Texte', allowed: true,
     })) : (fileItems.data ?? []).map((item) => ({
-      id: item.id, name: item.filename, detail: sizeLabel(item.file_size), allowed: item.file_size <= MAX_FILE_BYTES,
+      id: item.id, name: item.filename, detail: sizeLabel(item.file_size), allowed: true,
     }))
   const availableSelection = selected.filter((id) => items.some((item) => item.id === id && item.allowed))
 
@@ -144,9 +144,13 @@ function SendTransfer({ disabled }: { disabled: boolean }) {
   if (remoteError || error) return <TransferOutcome success={false} error={remoteError || error} onReset={reset} />
   if (offer) {
     if (finish.isPending && finish.variables === true) {
+      const progressInfo = typeof transferState === 'object' && transferState && 'Transferring' in transferState
+        ? transferState.Transferring
+        : undefined
       return <section className="workspace-panel workspace-stack" role="status">
-        <h2>Envoi en cours</h2><p>Laissez les deux appareils connectés jusqu’à la confirmation.</p>
-        <progress aria-label="Envoi en cours" />
+        <h2>Envoi en cours</h2>
+        <p>Laissez les deux appareils connectés jusqu’à la confirmation{progressInfo && progressInfo.total_bytes > 0 ? ` (${sizeLabel(progressInfo.bytes_sent)} / ${sizeLabel(progressInfo.total_bytes)})` : '.'}</p>
+        <progress value={progressInfo && progressInfo.total_bytes > 0 ? progressInfo.progress_pct : undefined} max={100} aria-label="Envoi en cours" />
       </section>
     }
     if (status.data?.safety_number) {
@@ -172,7 +176,7 @@ function SendTransfer({ disabled }: { disabled: boolean }) {
   }
 
   return (
-    <section className="workspace-panel workspace-stack" aria-labelledby="select-transfer-items">
+    <section className="workspace-panel workspace-stack transfer-selection" aria-labelledby="select-transfer-items">
       <h2 id="select-transfer-items">Éléments à envoyer</h2>
       <div className="workspace-segments transfer-types" role="group" aria-label="Type d’élément">
         <button type="button" aria-pressed={kind === 'passwords'} onClick={() => { setKind('passwords'); setSelected([]) }}>
@@ -200,7 +204,7 @@ function SendTransfer({ disabled }: { disabled: boolean }) {
                 onChange={(event) => setSelected(event.target.checked ? [...selected, item.id] : selected.filter((id) => id !== item.id))} />
               <span className="workspace-row-copy">
                 <strong>{item.name}</strong>
-                {item.detail && <span>{item.detail}{!item.allowed && ' · Limite de 32 Mio'}</span>}
+                {item.detail && <span>{item.detail}</span>}
               </span>
             </label>
           </li>)}
@@ -301,7 +305,7 @@ export default function TransferPage() {
   const disabled = isolation.data === true
 
   return (
-    <WorkspacePage title="Transférer des données" description="Échangez des fichiers et des identifiants entre vos appareils.">
+    <WorkspacePage className="transfer-page" title="Transférer des données" description="Échangez des fichiers et des identifiants entre vos appareils.">
       {disabled && <p className="workspace-error" role="status">Le mode isolation bloque les transferts et l’appairage.</p>}
       <nav aria-label="Parcours de transfert" className="workspace-segments transfer-modes">
         {views.map(({ id, name, icon: Icon }) => (

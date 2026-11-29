@@ -4,7 +4,7 @@
 //! intégralement en mémoire. Chaque chunk est chiffré indépendamment avec
 //! un nonce dérivé et un AAD anti-réordonnancement / anti-troncature.
 //!
-//! Les écritures SENC v2 dérivent une clé de fichier avec HKDF-SHA256 et
+//! Les écritures SENC v2 dérivent une clé de fichier avec HKDF-SHA3-256 et
 //! un sel aléatoire de 32 octets. Chaque bloc utilise un compteur comme nonce.
 //! L’AAD authentifie la taille de bloc, sa position et le marqueur final.
 //! La lecture du format SENC v1 reste disponible pour les données existantes.

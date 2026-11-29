@@ -1,23 +1,63 @@
-let timer: number | undefined
-let copied = false
-let generation = 0
+import { captureVaultContext } from './vault-context'
 
-/** Best effort: clipboard APIs can be denied when the application loses focus. */
-export async function clearVaultClipboard() {
+let timer: number | undefined
+let ownedDigest: string | null = null
+let generation = 0
+let queue: Promise<void> = Promise.resolve()
+
+function serialize<T>(action: () => Promise<T>): Promise<T> {
+  const result = queue.then(action)
+  queue = result.then(() => {}, () => {})
+  return result
+}
+
+async function digest(text: string) {
+  const bytes = new TextEncoder().encode(text)
+  try {
+    const hash = await crypto.subtle.digest('SHA-256', bytes)
+    return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  } finally { bytes.fill(0) }
+}
+
+async function eraseIfMatching(expected: string) {
+  try {
+    const current = await digest(await navigator.clipboard.readText())
+    // The Web API has no atomic compare-and-clear against external OS writers.
+    if (current === expected) await navigator.clipboard.writeText('')
+  } catch { /* Denied/unsupported read or write: never erase unverified contents. */ }
+}
+
+/** Best effort; preserve newer user contents and release our ownership fingerprint. */
+export function clearVaultClipboard(): Promise<void> {
   generation += 1
   if (timer !== undefined) window.clearTimeout(timer)
   timer = undefined
-  if (!copied) return
-  copied = false
-  try { await navigator.clipboard.writeText('') } catch { /* OS clipboard unavailable */ }
+  return serialize(async () => {
+    const expected = ownedDigest
+    ownedDigest = null
+    if (expected !== null) await eraseIfMatching(expected)
+  })
 }
 
-export async function copyVaultText(text: string, delay: number) {
+export function copyVaultText(text: string, delay: number, ensureView: () => void = () => {}): Promise<void> {
   const started = generation
-  await navigator.clipboard.writeText(text)
-  copied = true
-  // A native clipboard write may finish after the originating vault was locked.
-  if (started !== generation) { await clearVaultClipboard(); return }
-  if (timer !== undefined) window.clearTimeout(timer)
-  timer = window.setTimeout(() => { void clearVaultClipboard() }, delay)
+  const ensureCurrent = captureVaultContext()
+  return serialize(async () => {
+    const expected = await digest(text)
+    ensureCurrent()
+    ensureView()
+    if (started !== generation) throw new Error('Copie annulée : le coffre a été verrouillé.')
+    await navigator.clipboard.writeText(text)
+    try {
+      ensureCurrent()
+      ensureView()
+      if (started !== generation) throw new Error('Copie annulée : le coffre a été verrouillé.')
+    } catch (error) {
+      await eraseIfMatching(expected)
+      throw error
+    }
+    ownedDigest = expected
+    if (timer !== undefined) window.clearTimeout(timer)
+    timer = window.setTimeout(() => { void clearVaultClipboard() }, delay)
+  })
 }

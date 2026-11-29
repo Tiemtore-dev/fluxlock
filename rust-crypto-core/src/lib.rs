@@ -34,6 +34,7 @@ pub mod key_exchange;
 pub mod hashing;
 pub mod secure_memory;
 pub mod key_management;
+pub mod key_material;
 pub mod errors;
 pub mod utils;
 pub mod migration;

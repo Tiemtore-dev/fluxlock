@@ -91,6 +91,9 @@ pub enum TransferMessage {
     /// Fin du transfert
     TransferComplete,
 
+    /// Final receipt: every offered item was stored and the end marker checked.
+    TransferCompleteAck,
+
     /// Synchronisation du trust store entre pairs (serverless P2P sync)
     TrustStoreSync {
         /// Registre JSON signé, échangé après authentification du canal.
@@ -128,6 +131,9 @@ pub enum TransferMessage {
         verifying_key_b64: String,
         signature: String,
     },
+
+    /// Bounded encrypted Personnel replication frame.
+    ContentFrame { payload: Vec<u8> },
 
     /// Erreur
     Error {

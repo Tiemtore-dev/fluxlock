@@ -49,7 +49,7 @@ export default function RegisterPage() {
         <div className="auth-brand"><img src="/fluxlock-mark.png" alt="" width={52} height={52} />FluXlock</div>
         <h1>Créer votre coffre</h1>
         <p className="auth-notice">Chaque coffre possède son propre mot de passe maître. Un seul coffre peut être déverrouillé à la fois.</p>
-        <form onSubmit={submit} className="workspace-stack">
+        <form onSubmit={submit} className="workspace-stack auth-register-form">
           <Input label="Nom du coffre" icon={Archive} value={name} onChange={(event) => setName(event.target.value)}
             maxLength={80} placeholder="Personnel, Travail…" autoComplete="off" required autoFocus disabled={pending || locking || configure} />
           <p className="auth-notice">Ce nom est visible dans la liste des coffres verrouillés.</p>

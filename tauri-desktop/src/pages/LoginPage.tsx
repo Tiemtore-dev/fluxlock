@@ -176,7 +176,7 @@ export default function LoginPage() {
       <div className="auth-page-inner">
         <div className="auth-unlock auth-login">
           <div className="auth-identity">
-            <img src="/fluxlock-mark.png" alt="FluXlock" width={50} height={50} />
+            <span className="auth-brand"><img src="/fluxlock-mark.png" alt="" width={44} height={44} />FluXlock</span>
             {showBiometrics && (
               <button type="button" className="auth-biometrics" aria-label={biometricLabel} title={biometricLabel}
                 aria-describedby={biometricHint ? 'biometric-hint' : undefined}
@@ -194,6 +194,7 @@ export default function LoginPage() {
             </select>
           </label>}
           <h1>{hasAccount === false ? 'Bienvenue dans FluXlock' : 'Déverrouiller le coffre'}</h1>
+          <p className="auth-caption">{hasAccount === false ? 'Un espace pour garder ce qui compte.' : 'Vos mots de passe, fichiers et notes vous attendent.'}</p>
           {startupError && <p className="auth-error" role="alert">{startupError}</p>}
           {lockError && <div role="alert" className="auth-error">
             <p>Le verrouillage n’a pas pu être confirmé : {lockError}</p>
