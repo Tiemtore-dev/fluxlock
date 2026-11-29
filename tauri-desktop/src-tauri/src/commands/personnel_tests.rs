@@ -192,7 +192,7 @@ async fn password_reveal_ipc_rejects_the_old_ciphertext_only_contract() {
                 cmd: "decrypt_password".into(),
                 callback: tauri::ipc::CallbackFn(0),
                 error: tauri::ipc::CallbackFn(1),
-                url: "tauri://localhost".parse().unwrap(),
+                url: view.url().unwrap(),
                 body: tauri::ipc::InvokeBody::Json(body),
                 headers: Default::default(),
                 invoke_key: tauri::test::INVOKE_KEY.into(),
