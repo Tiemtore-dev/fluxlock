@@ -1530,14 +1530,23 @@ async fn blind_card_copy_lease_never_exposes_pan_or_cvv_to_extension_and_wipes_o
     )
     .await
     .unwrap();
-    assert_eq!(started["state"], "card_copy_ready");
-    assert!(!started.to_string().contains("4111111111111111"));
-    assert!(!started.to_string().contains("789"));
+    let lease_id = started["lease_id"].as_str().unwrap().to_owned();
+    assert_eq!(hex::decode(&lease_id).unwrap().len(), 32);
+    // A random token may contain the three CVV digits by coincidence. Check the
+    // entire public response instead, so extra fields or secret content fail.
+    assert_eq!(
+        started,
+        serde_json::json!({
+            "state": "card_copy_ready",
+            "lease_id": lease_id,
+            "label": "Blind Card (Visa •••• 1111)",
+            "has_cvv": true,
+            "ttl_seconds": 45,
+            "expires_in": 45
+        })
+    );
     assert!(state.autofill.pending.lock().await.is_none());
     assert!(state.vault_session.lock().await.is_none());
-
-    let lease_id = started["lease_id"].as_str().unwrap().to_owned();
-    assert!(!lease_id.is_empty());
 
     let copied_pan = call(
         &f,
