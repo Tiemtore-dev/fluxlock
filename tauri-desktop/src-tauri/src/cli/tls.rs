@@ -10,7 +10,7 @@ use tokio_rustls_cli::{rustls, TlsAcceptor, TlsConnector};
 use zeroize::Zeroizing;
 
 const NAME: &str = "fluxlock-cli.local";
-const NEGOTIATION: Duration = Duration::from_secs(5);
+const NEGOTIATION: Duration = Duration::from_secs(20);
 const ALPN: &[u8] = b"fluxlock-cli/2";
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();

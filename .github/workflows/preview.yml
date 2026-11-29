@@ -109,8 +109,11 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             binary="src-tauri/target/${{ matrix.target }}/debug/bundle/macos/FluXlock Test.app/Contents/MacOS/securevault-cli"
           fi
-          "$python_bin" ../scripts/qualify-personnel-cli.py --binary "$binary" \
-            --output "$RUNNER_TEMP/personnel-package/native-cli-recipe.json"
+          if ! "$python_bin" ../scripts/qualify-personnel-cli.py --binary "$binary" \
+            --output "$RUNNER_TEMP/personnel-package/native-cli-recipe.json"; then
+            cat "$RUNNER_TEMP/personnel-package/native-cli-recipe.json" || true
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: FluXlock-Test-${{ matrix.target }}
@@ -141,6 +144,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       FLUXLOCK_TEST_BUILD: '1'
+      GRADLE_OPTS: '-Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000 -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2500'
     defaults:
       run:
         working-directory: tauri-desktop
@@ -158,13 +162,30 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('tauri-desktop/src-tauri/gen/android/**/*.gradle*', 'tauri-desktop/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-android-
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;26.3.11579264'
       - run: echo "NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
       - run: npm ci
       - name: Build debug APK
-        run: npm run tauri -- android build --debug --apk --target aarch64 armv7 --ci
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if npm run tauri -- android build --debug --apk --target aarch64 armv7 --ci; then
+              exit 0
+            fi
+            echo "Android Gradle build attempt $attempt failed; retrying after backoff..."
+            sleep $((attempt * 15))
+          done
+          exit 1
       - name: Verify test APK
         run: |
           apks=(src-tauri/gen/android/app/build/outputs/apk/*/debug/*.apk)

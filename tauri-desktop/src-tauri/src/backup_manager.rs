@@ -147,7 +147,11 @@ pub async fn create_backup_for_vault(
     let staging =
         crate::sensitive_temp::SensitiveDir::new_in(backup_dir).map_err(|e| e.to_string())?;
     let snapshot = staging.path().join("snapshot.db");
-    let path = snapshot.to_str().ok_or("Chemin de sauvegarde invalide")?;
+    let raw_snapshot = snapshot.to_str().ok_or("Chemin de sauvegarde invalide")?;
+    let path = match raw_snapshot.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") && rest.as_bytes().get(1) == Some(&b':') => rest,
+        _ => raw_snapshot,
+    };
     sqlx::query("VACUUM INTO ?")
         .bind(path)
         .execute(&database.pool)
@@ -228,7 +232,11 @@ async fn create_legacy_backup_for_vault(
     let staging =
         crate::sensitive_temp::SensitiveDir::new_in(backup_dir).map_err(|e| e.to_string())?;
     let snapshot = staging.path().join("snapshot.db");
-    let path = snapshot.to_str().ok_or("Chemin de sauvegarde invalide")?;
+    let raw_snapshot = snapshot.to_str().ok_or("Chemin de sauvegarde invalide")?;
+    let path = match raw_snapshot.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") && rest.as_bytes().get(1) == Some(&b':') => rest,
+        _ => raw_snapshot,
+    };
     sqlx::query("VACUUM INTO ?")
         .bind(path)
         .execute(&database.pool)

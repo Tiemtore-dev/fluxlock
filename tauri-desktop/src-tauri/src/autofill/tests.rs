@@ -1282,9 +1282,14 @@ fn relay_invocation_and_installer_support_firefox_alongside_chromium() {
         &std::fs::read_to_string(firefox_dir.join("com.fluxlock.browser.json")).unwrap(),
     )
     .unwrap();
+    let expected_firefox_id = if crate::hidden_storage::TEST_BUILD {
+        host_relay::TEST_FIREFOX_ID
+    } else {
+        host_relay::DEFAULT_FIREFOX_ID
+    };
     assert_eq!(
         ff_manifest["allowed_extensions"],
-        serde_json::json!([host_relay::DEFAULT_FIREFOX_ID])
+        serde_json::json!([expected_firefox_id])
     );
     assert!(ff_manifest.get("allowed_origins").is_none());
 }

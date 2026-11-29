@@ -328,13 +328,23 @@ jobs:
 
       - name: Build signed APK
         working-directory: ./tauri-desktop
+        shell: bash
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GRADLE_OPTS: '-Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000 -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2500'
         # arm64 + armv7 seulement (téléphones) : x86/x86_64 (émulateurs) alourdissaient l'APK de ~100 Mo
-        run: npx tauri android build --apk --target aarch64 armv7
+        run: |
+          for attempt in 1 2 3; do
+            if npx tauri android build --apk --target aarch64 armv7; then
+              exit 0
+            fi
+            echo "Android release Gradle build attempt $attempt failed; retrying after backoff..."
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Verify signature + rename APK
         env:
