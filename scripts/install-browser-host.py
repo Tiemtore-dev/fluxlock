@@ -63,7 +63,7 @@ def main():
         return
     if destination.is_symlink():
         raise ValueError("Le manifeste existant est un lien symbolique.")
-    if destination.exists() and destination.read_text() != text and not args.replace:
+    if destination.exists() and destination.read_text(encoding="utf-8") != text and not args.replace:
         raise ValueError("Un autre enregistrement existe. Examinez-le avant d’utiliser --replace.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent, delete=False) as staged:

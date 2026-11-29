@@ -34,11 +34,11 @@ def require_versioned_signature(path, version):
 
 def metadata(root):
     desktop = root / 'tauri-desktop'
-    package = json.loads((desktop / 'package.json').read_text())
-    lock = json.loads((desktop / 'package-lock.json').read_text())
-    config = json.loads((desktop / 'src-tauri/tauri.conf.json').read_text())
-    manifest = (desktop / 'src-tauri/Cargo.toml').read_text()
-    cargo_lock = (desktop / 'src-tauri/Cargo.lock').read_text()
+    package = json.loads((desktop / 'package.json').read_text(encoding='utf-8'))
+    lock = json.loads((desktop / 'package-lock.json').read_text(encoding='utf-8'))
+    config = json.loads((desktop / 'src-tauri/tauri.conf.json').read_text(encoding='utf-8'))
+    manifest = (desktop / 'src-tauri/Cargo.toml').read_text(encoding='utf-8')
+    cargo_lock = (desktop / 'src-tauri/Cargo.lock').read_text(encoding='utf-8')
     rust = re.search(r'^version = "([^"]+)"$', manifest, re.M)
     locked = re.search(r'^name = "fluxlock"\nversion = "([^"]+)"$', cargo_lock, re.M)
     version = package['version']

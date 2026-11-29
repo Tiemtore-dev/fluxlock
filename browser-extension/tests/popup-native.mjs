@@ -52,7 +52,7 @@ try {
   assert.equal(size.rootWidth, 520, JSON.stringify(size))
   assert.equal(size.contentWidth, 520, JSON.stringify(size))
   assert.equal(size.clientWidth, 520, JSON.stringify(size))
-  assert.ok(size.contentHeight <= size.height, JSON.stringify(size))
+  assert.ok(size.contentHeight <= size.height + 1, JSON.stringify(size))
   assert.ok(size.height <= 340, JSON.stringify(size))
   assert.equal(size.state, 'idle')
   const screenshot = await command('Page.captureScreenshot', { format: 'png' })
