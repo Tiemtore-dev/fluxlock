@@ -7,6 +7,17 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.6.1] - 2026-11-29
+
+### Correction du démarrage Android
+
+- Correction du blocage « FluXlock utilise déjà ces coffres dans une autre instance »
+  à l’ouverture : utilisation du verrou système Android, compatible avec la version
+  Rust embarquée. Le redémarrage du téléphone ne résolvait pas cette incompatibilité.
+- Conservation de l’exclusivité d’accès aux coffres et distinction entre un vrai
+  conflit d’instance et une erreur système. Aucune réinitialisation des données
+  n’est nécessaire pour appliquer cette mise à jour.
+
 ## [2.6.0] - 2026-11-29
 
 ### Chiffrement Streaming Multi-Gio de Bout en Bout (`SENC v2`)

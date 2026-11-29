@@ -11,6 +11,8 @@ use std::{
 use tauri::State;
 use tokio::sync::RwLockReadGuard;
 
+mod instance_lock;
+
 const CATALOG_VERSION: u32 = 1;
 pub const LEGACY_VAULT_ID: &str = "legacy";
 const MAX_VAULTS: usize = 256;
@@ -116,9 +118,7 @@ impl VaultCatalog {
             options.mode(0o600);
         }
         let instance_lock = options.open(lock_path).map_err(|e| e.to_string())?;
-        instance_lock
-            .try_lock()
-            .map_err(|_| "FluXlock utilise déjà ces coffres dans une autre instance".to_string())?;
+        instance_lock::acquire(&instance_lock)?;
         let path = root.join("vaults.json");
         let exists = path.try_exists().map_err(|e| e.to_string())?;
         let data = if exists {
