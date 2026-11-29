@@ -18,7 +18,7 @@ def main():
     parser.add_argument('--extension', action='store_true')
     args = parser.parse_args()
     version = re.search(r'^version = "([^"]+)"$',
-                        (ROOT / 'native-host/Cargo.toml').read_text(), re.M).group(1)
+                        (ROOT / 'native-host/Cargo.toml').read_text(encoding='utf-8'), re.M).group(1)
     binary = 'fluxlock-browser-host' + ('.exe' if 'windows' in args.target else '')
     source = ROOT / 'native-host/target' / args.target / 'release' / binary
     if not source.is_file() or source.stat().st_size == 0:
@@ -51,7 +51,7 @@ authentification dans FluXlock. Android AutofillService n’est pas inclus.
     print(archive)
     if args.extension:
         dist = ROOT / 'browser-extension/dist'
-        manifest = json.loads((dist / 'manifest.json').read_text())
+        manifest = json.loads((dist / 'manifest.json').read_text(encoding='utf-8'))
         archive = args.output / ('FluXlock-extension_' + manifest['version'] + '.zip')
         with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as package:
             for source in sorted(dist.rglob('*')):

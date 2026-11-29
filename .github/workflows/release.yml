@@ -26,6 +26,7 @@ concurrency:
 
 env:
   PUBLIC_REPO: Tiemtore-dev/fluxlock-releases
+  PYTHONUTF8: '1'
 
 jobs:
   prepare:
@@ -451,9 +452,9 @@ jobs:
           python3 - <<'PY'
           import json, pathlib, re, zipfile
           root = pathlib.Path('.')
-          app_version = json.loads((root / 'tauri-desktop/src-tauri/tauri.conf.json').read_text())['version']
-          extension = json.loads((root / 'browser-extension/manifest.json').read_text())['version']
-          relay = re.search(r'^version = "([^"]+)"$', (root / 'native-host/Cargo.toml').read_text(), re.M).group(1)
+          app_version = json.loads((root / 'tauri-desktop/src-tauri/tauri.conf.json').read_text(encoding='utf-8'))['version']
+          extension = json.loads((root / 'browser-extension/manifest.json').read_text(encoding='utf-8'))['version']
+          relay = re.search(r'^version = "([^"]+)"$', (root / 'native-host/Cargo.toml').read_text(encoding='utf-8'), re.M).group(1)
           targets = (
               'aarch64-apple-darwin', 'x86_64-apple-darwin',
               'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu')
