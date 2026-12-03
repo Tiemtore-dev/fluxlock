@@ -42,6 +42,9 @@ database/*.db-wal
 .vscode/
 .idea/
 .impeccable/
+!/tauri-desktop/.impeccable/
+/tauri-desktop/.impeccable/*
+!/tauri-desktop/.impeccable/design.json
 *.swp
 *.swo
 *~

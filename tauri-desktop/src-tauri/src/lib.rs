@@ -577,6 +577,7 @@ pub fn run() {
                     transfer::vault_sync::get_vault_sync_status,
                     sync_commands::content_sync_status,
                     sync_commands::configure_content_peer,
+                    sync_commands::trigger_content_sync,
                     sync_commands::get_sync_conflicts,
                     sync_commands::get_sync_version,
                     sync_commands::resolve_sync_conflict,

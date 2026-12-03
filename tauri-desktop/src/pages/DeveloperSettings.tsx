@@ -58,8 +58,8 @@ export default function DeveloperSettings() {
   return <details className="workspace-panel workspace-details developer-disclosure" id="developer-settings" onToggle={(event) => setOpened(event.currentTarget.open)}>
     <summary>Mode développeur</summary>
     <div className="workspace-stack">
-    <h3>Interface en ligne de commande (securevault-cli)</h3>
-    <p>Activez le canal local chiffré entre l’application et votre terminal, ou installez la commande <code>securevault-cli</code> dans votre dossier binaire utilisateur. Le binaire CLI peut aussi être installé séparément sur une machine sans interface graphique.</p>
+    <h3>Interface en ligne de commande (fluxlock)</h3>
+    <p>Activez le canal local chiffré entre l’application et votre terminal, ou installez la commande <code>fluxlock</code> et son alias <code>fl</code> dans votre dossier binaire utilisateur. Le binaire CLI peut aussi être installé séparément sur une machine sans interface graphique.</p>
     <p role="status">
       Service CLI local : <strong>{cliBridgeLabel}</strong>
       {cli.data?.command_installed
@@ -92,9 +92,9 @@ export default function DeveloperSettings() {
         <Button
           disabled={cliPending}
           loading={cliPending}
-          onClick={() => void updateCli({ op: 'install_command', replace: false }, 'Commande securevault-cli installée')}
+          onClick={() => void updateCli({ op: 'install_command', replace: false }, 'Commande fluxlock installée')}
         >
-          Installer securevault-cli dans le terminal
+          Installer fluxlock et fl dans le terminal
         </Button>
       )}
       {cli.data?.bundled_available && cli.data.command_installed && !cli.data.install_matches_bundle && (
@@ -102,7 +102,7 @@ export default function DeveloperSettings() {
           variant="secondary"
           disabled={cliPending}
           loading={cliPending}
-          onClick={() => void updateCli({ op: 'install_command', replace: true }, 'Commande securevault-cli mise à jour vers ce paquet')}
+          onClick={() => void updateCli({ op: 'install_command', replace: true }, 'Commande fluxlock mise à jour vers ce paquet')}
         >
           Remplacer par le binaire de cette application
         </Button>
@@ -112,14 +112,14 @@ export default function DeveloperSettings() {
           variant="secondary"
           disabled={cliPending}
           loading={cliPending}
-          onClick={() => void updateCli({ op: 'uninstall_command' }, 'Commande securevault-cli retirée du dossier binaire')}
+          onClick={() => void updateCli({ op: 'uninstall_command' }, 'Commande fluxlock retirée du dossier binaire')}
         >
           Retirer la commande du terminal
         </Button>
       )}
     </div>
     {!cli.data?.bundled_available && cli.data && (
-      <p>Le binaire compagnon <code>securevault-cli</code> n’est pas présent à côté de cet exécutable (mode développement ou installation séparée) : utilisez <code>cargo build --bin securevault-cli</code> ou l’archive autonome <code>FluXlock-cli_*.zip</code>.</p>
+      <p>Le binaire compagnon <code>fluxlock</code> n’est pas présent à côté de cet exécutable (mode développement ou installation séparée) : utilisez <code>cargo build --bin fluxlock</code> ou l’archive autonome <code>FluXlock-cli_*.zip</code>.</p>
     )}
     {cli.data?.command_installed && !cli.data.in_path && cli.data.path_hint && (
       <label className="workspace-field">
@@ -129,7 +129,7 @@ export default function DeveloperSettings() {
     )}
 
     <h3>Agent SSH Personnel</h3>
-    <p>Activez les seules clés nécessaires pour SSH et les signatures Git depuis cette fenêtre ou depuis le CLI (<code>securevault-cli ssh start --ids …</code> ou <code>--foreground</code> sans application ouverte). Les autorisations expirent et sont retirées au verrouillage du coffre.</p>
+    <p>Activez les seules clés nécessaires pour SSH et les signatures Git depuis cette fenêtre ou depuis le CLI (<code>fluxlock ssh start --ids …</code> ou <code>--foreground</code> sans application ouverte). Les autorisations expirent et sont retirées au verrouillage du coffre.</p>
     <Link className="workspace-link" to="/keys">Gérer les clés SSH</Link>
     <form className="workspace-stack developer-form" onSubmit={event => { event.preventDefault(); void change({ op: 'enable', configuration: {
       ids, ttl: Number(ttl), max_signatures: Number(budget), without_confirmation: automatic, ssh: purpose !== 'git', git: purpose !== 'ssh',

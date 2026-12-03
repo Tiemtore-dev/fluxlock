@@ -476,6 +476,14 @@ fn get_enrollment(dir: &Path) -> Option<BiometricEnrollment> {
     serde_json::from_slice(&data).ok()
 }
 
+/// Non-interactive hint for an already paired browser. The OS verifier still
+/// checks hardware, account binding and policy before releasing any key.
+pub(crate) fn browser_biometric_enrolled(dir: &Path) -> bool {
+    get_enrollment(dir).is_some_and(|entry| {
+        is_current_enrollment(&entry) && password_requirement(dir, &entry).is_none()
+    })
+}
+
 fn store_enrollment(dir: &Path, enrollment: &BiometricEnrollment) -> Result<(), String> {
     use std::io::Write;
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
@@ -784,6 +792,17 @@ mod tests {
         let b = credential_account(1, Some(uuid::Uuid::new_v4()));
         assert_ne!(a, b);
         assert_ne!(a, credential_account(1, None));
+    }
+
+    #[test]
+    fn browser_hint_requires_current_enrollment_without_password_restriction() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!browser_biometric_enrolled(dir.path()));
+        store_enrollment(dir.path(), &enrollment()).unwrap();
+        notify_password_login_success(dir.path()).unwrap();
+        assert!(browser_biometric_enrolled(dir.path()));
+        emergency_lock(dir.path()).unwrap();
+        assert!(!browser_biometric_enrolled(dir.path()));
     }
 
     #[test]

@@ -1,8 +1,10 @@
 //! Personnel CLI, using the same native vault services as the GUI.
 mod access;
+mod host;
 mod dispatch;
 mod model;
 mod process;
+mod output;
 mod program;
 pub(crate) mod rpc;
 #[cfg(desktop)]
@@ -10,7 +12,7 @@ pub(crate) mod service;
 mod tls;
 #[cfg(windows)]
 pub(crate) mod windows_peer;
-/// Sole console entry point, called by the securevault-cli binary.
+/// Sole console entry point, called by the fluxlock binary.
 pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
     match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime.block_on(program::run(args)),

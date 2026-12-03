@@ -64,8 +64,10 @@ class StandaloneCliPackageTests(unittest.TestCase):
             install_args = argparse.Namespace(**{**vars(dry_args), 'install': True})
             self.assertEqual(install_cli.run_install(install_args), 0)
             installed = bin_dir / install_cli.cli_binary_name()
+            alias = bin_dir / install_cli.cli_alias_name()
             self.assertTrue(installed.is_file())
             self.assertEqual(installed.read_bytes(), source.read_bytes())
+            self.assertEqual(alias.read_bytes(), source.read_bytes())
 
             # Foreign binary at destination is protected unless --replace is passed
             installed.write_bytes(b'different binary payload')
@@ -81,6 +83,31 @@ class StandaloneCliPackageTests(unittest.TestCase):
             )
             self.assertEqual(install_cli.run_install(uninstall_args), 0)
             self.assertFalse(installed.exists())
+            self.assertFalse(alias.exists())
+
+    def test_foreign_alias_is_protected_before_primary_publication_or_removal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.make_binary(root / install_cli.cli_binary_name())
+            bin_dir = root / 'bin'
+            bin_dir.mkdir(mode=0o700)
+            alias = bin_dir / install_cli.cli_alias_name()
+            alias.write_bytes(b'other application')
+            args = argparse.Namespace(binary=source, bin_dir=bin_dir, install=True,
+                                      replace=False, uninstall=False, completions=None, no_verify=True)
+            with self.assertRaises(ValueError):
+                install_cli.run_install(args)
+            primary = bin_dir / install_cli.cli_binary_name()
+            self.assertFalse(primary.exists())
+            self.assertEqual(alias.read_bytes(), b'other application')
+            args.replace = True
+            install_cli.run_install(args)
+            alias.write_bytes(b'other application')
+            args.uninstall = True
+            with self.assertRaises(ValueError):
+                install_cli.run_install(args)
+            self.assertEqual(primary.read_bytes(), source.read_bytes())
+            self.assertEqual(alias.read_bytes(), b'other application')
 
     def test_symlink_source_and_world_writable_directory_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -117,7 +144,7 @@ class StandaloneCliPackageTests(unittest.TestCase):
             root = Path(directory)
             out_dir = root / 'out'
             for target in package_cli.TARGETS:
-                binary_name = 'securevault-cli.exe' if 'windows' in target else 'securevault-cli'
+                binary_name = 'fluxlock.exe' if 'windows' in target else 'fluxlock'
                 src = self.make_binary(root / f'{target}-{binary_name}', target=target)
                 archive_path = package_cli.package_cli(target, out_dir, binary_override=src)
                 self.assertTrue(archive_path.is_file())

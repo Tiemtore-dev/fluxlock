@@ -1,0 +1,77 @@
+fichier,rôle,lecture,traitement
+tauri-desktop/src/App.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/build-platform.d.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/components/AndroidUpdater.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/components/AutoUpdater.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/components/DashboardLayout.tsx.dead,archive non importée,hors rendu livré,aucun
+tauri-desktop/src/design-system/.DS_Store,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/atoms/Badge.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/atoms/Button.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/atoms/Input.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/atoms/Kbd.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/atoms/Spinner.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/atoms/index.ts,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/dark.css,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/index.ts,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/layouts/AppShell.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/layouts/WorkspacePage.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/layouts/index.ts,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/molecules/EmptyState.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/molecules/Modal.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/molecules/PasswordField.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/molecules/PasswordStrength.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/molecules/SearchBar.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/molecules/StatCard.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/molecules/index.ts,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/organisms/Sidebar.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/organisms/Toaster.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/organisms/index.ts,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/design-system/tokens.css,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/hooks/useAutoLock.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/hooks/useClipboard.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/hooks/useKeyboardShortcuts.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/hooks/useRevealedSecrets.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/index.css,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/lib/android-biometric.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/lib/android-updater.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/lib/api.ts.deprecated,archive non importée,hors rendu livré,aucun
+tauri-desktop/src/lib/appearance.ts,préférence de thème,lecture intégrale,"inchangé, cycles système/clair/sombre vérifiés"
+tauri-desktop/src/lib/biometric-enrollment.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/lib/public-storage.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/lib/tauri-api.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/lib/vault-clipboard.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/lib/vault-context.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/lib/vault-service.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/src/main.tsx,"système visuel, entrée ou layout",lecture intégrale,surcharge sombre ou héritage
+tauri-desktop/src/pages/AutofillAuthPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/BackupRestorePage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/BrowserSettings.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/CardsPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/ContentSync.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/DashboardPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/DeveloperSettings.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/FilesPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/IdentitiesPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/KeysPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/LoginPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/NotesPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/PasskeysPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/PasswordsPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/RegisterPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/ResetVaultPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/SecurityPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/SettingsPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/SharesPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/SystemSecurityPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/TemporaryCode.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/TotpPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/TransferDevices.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/pages/TransferPage.tsx,écran ou sous-écran React,lecture intégrale,tokens et composants communs sous .dark
+tauri-desktop/src/stores/authStore.ts,support logique hors modifications visuelles,"non audité intégralement, hors périmètre visuel",aucun changement
+tauri-desktop/public/fluxlock-mark.png,logo binaire existant,inspecté dans le rendu,conservé
+tauri-desktop/index.html,entrée HTML et CSP,lecture intégrale,conservée
+tauri-desktop/node_modules,dépendances tierces,"classé explicitement, non audité",aucune édition par ce chantier
+tauri-desktop/dist,construction générée,"classé explicitement, non audité",aucune édition par ce chantier
+tauri-desktop/src-tauri,natif Rust/Kotlin hors refonte React,"classé explicitement, non audité",aucune édition par ce chantier
+browser-extension,application distincte hors refonte,"classé explicitement, non audité",aucune édition par ce chantier
+.git et fichiers de métadonnées système,métadonnées hors rendu,"classé explicitement, non audité",aucune édition par ce chantier

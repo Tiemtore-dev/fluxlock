@@ -1,0 +1,1875 @@
+{
+  "browser": "158.0.8127.92",
+  "scope": "full-theme",
+  "checks": [
+    {
+      "name": "login",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-320-dark.png"
+    },
+    {
+      "name": "login-error",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-error-320-dark.png"
+    },
+    {
+      "name": "login-help",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-help-320-dark.png"
+    },
+    {
+      "name": "registration",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "registration-320-dark.png"
+    },
+    {
+      "name": "dashboard",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dashboard-320-dark.png"
+    },
+    {
+      "name": "navigation",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "navigation-320-dark.png"
+    },
+    {
+      "name": "passwords",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passwords-320-dark.png"
+    },
+    {
+      "name": "files",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "files-320-dark.png"
+    },
+    {
+      "name": "notes",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 2,
+      "screenshot": "notes-320-dark.png"
+    },
+    {
+      "name": "cards",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 3,
+      "screenshot": "cards-320-dark.png"
+    },
+    {
+      "name": "identities",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "identities-320-dark.png"
+    },
+    {
+      "name": "passkeys",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passkeys-320-dark.png"
+    },
+    {
+      "name": "totp",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "totp-320-dark.png"
+    },
+    {
+      "name": "keys",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "keys-320-dark.png"
+    },
+    {
+      "name": "security",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "security-320-dark.png"
+    },
+    {
+      "name": "system-security",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 12,
+      "screenshot": "system-security-320-dark.png"
+    },
+    {
+      "name": "shares",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "shares-320-dark.png"
+    },
+    {
+      "name": "backup",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "backup-320-dark.png"
+    },
+    {
+      "name": "transfer",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-320-dark.png"
+    },
+    {
+      "name": "settings",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "settings-320-dark.png"
+    },
+    {
+      "name": "reset-vault",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "reset-vault-320-dark.png"
+    },
+    {
+      "name": "dialog-passwords-create",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 2,
+      "screenshot": "dialog-passwords-create-320-dark.png"
+    },
+    {
+      "name": "dialog-cards-create",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-cards-create-320-dark.png"
+    },
+    {
+      "name": "dialog-notes-create",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-notes-create-320-dark.png"
+    },
+    {
+      "name": "dialog-files-create",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-files-create-320-dark.png"
+    },
+    {
+      "name": "dialog-identities-create",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 18,
+      "screenshot": "dialog-identities-create-320-dark.png"
+    },
+    {
+      "name": "dialog-keys-create",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-keys-create-320-dark.png"
+    },
+    {
+      "name": "dialog-keys-import",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-keys-import-320-dark.png"
+    },
+    {
+      "name": "dialog-totp-create",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 23,
+      "screenshot": "dialog-totp-create-320-dark.png"
+    },
+    {
+      "name": "totp-uri",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "totp-uri-320-dark.png"
+    },
+    {
+      "name": "totp-migration",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 18,
+      "screenshot": "totp-migration-320-dark.png"
+    },
+    {
+      "name": "dialog-backup-create",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-backup-create-320-dark.png"
+    },
+    {
+      "name": "dialog-system-security-create",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-system-security-create-320-dark.png"
+    },
+    {
+      "name": "note-detail",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 2,
+      "screenshot": "note-detail-320-dark.png"
+    },
+    {
+      "name": "note-edit",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-edit-320-dark.png"
+    },
+    {
+      "name": "note-discard",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-discard-320-dark.png"
+    },
+    {
+      "name": "note-delete",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-delete-320-dark.png"
+    },
+    {
+      "name": "csv-import",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 2,
+      "screenshot": "csv-import-320-dark.png"
+    },
+    {
+      "name": "csv-export",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 2,
+      "screenshot": "csv-export-320-dark.png"
+    },
+    {
+      "name": "password-edit",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "password-edit-320-dark.png"
+    },
+    {
+      "name": "profile-create",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "profile-create-320-dark.png"
+    },
+    {
+      "name": "profile-edit",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "profile-edit-320-dark.png"
+    },
+    {
+      "name": "attestation-claims",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "attestation-claims-320-dark.png"
+    },
+    {
+      "name": "attestation-result",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 2,
+      "screenshot": "attestation-result-320-dark.png"
+    },
+    {
+      "name": "key-detail",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "key-detail-320-dark.png"
+    },
+    {
+      "name": "transfer-receive",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-receive-320-dark.png"
+    },
+    {
+      "name": "transfer-devices",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-devices-320-dark.png"
+    },
+    {
+      "name": "pair-generate",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "pair-generate-320-dark.png"
+    },
+    {
+      "name": "pair-join",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "pair-join-320-dark.png"
+    },
+    {
+      "name": "transfer-discovery",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-discovery-320-dark.png"
+    },
+    {
+      "name": "reset-confirmation",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "reset-confirmation-320-dark.png"
+    },
+    {
+      "name": "settings-developer",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "settings-developer-320-dark.png"
+    },
+    {
+      "name": "accent-default",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-default-320-dark.png"
+    },
+    {
+      "name": "accent-ocean",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-ocean-320-dark.png"
+    },
+    {
+      "name": "accent-amethyst",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-amethyst-320-dark.png"
+    },
+    {
+      "name": "accent-sunset",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-sunset-320-dark.png"
+    },
+    {
+      "name": "passwords-empty",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passwords-empty-320-dark.png"
+    },
+    {
+      "name": "keyboard-focus",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "keyboard-focus-320-dark.png"
+    },
+    {
+      "name": "native-pair-default",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-pair-default-320-dark.png"
+    },
+    {
+      "name": "native-fill-default",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill-default-320-dark.png"
+    },
+    {
+      "name": "native-fill_card-default",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_card-default-320-dark.png"
+    },
+    {
+      "name": "native-fill_totp-default",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_totp-default-320-dark.png"
+    },
+    {
+      "name": "native-fill_profile-default",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_profile-default-320-dark.png"
+    },
+    {
+      "name": "native-save-default",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-save-default-320-dark.png"
+    },
+    {
+      "name": "native-review-default",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-review-default-320-dark.png"
+    },
+    {
+      "name": "native-passkey-get",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-passkey-get-320-dark.png"
+    },
+    {
+      "name": "native-passkey-create",
+      "width": 320,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-passkey-create-320-dark.png"
+    },
+    {
+      "name": "login",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-375-dark.png"
+    },
+    {
+      "name": "login-error",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-error-375-dark.png"
+    },
+    {
+      "name": "login-help",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-help-375-dark.png"
+    },
+    {
+      "name": "registration",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 3,
+      "screenshot": "registration-375-dark.png"
+    },
+    {
+      "name": "dashboard",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dashboard-375-dark.png"
+    },
+    {
+      "name": "navigation",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "navigation-375-dark.png"
+    },
+    {
+      "name": "passwords",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passwords-375-dark.png"
+    },
+    {
+      "name": "files",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "files-375-dark.png"
+    },
+    {
+      "name": "notes",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "notes-375-dark.png"
+    },
+    {
+      "name": "cards",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "cards-375-dark.png"
+    },
+    {
+      "name": "identities",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "identities-375-dark.png"
+    },
+    {
+      "name": "passkeys",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passkeys-375-dark.png"
+    },
+    {
+      "name": "totp",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "totp-375-dark.png"
+    },
+    {
+      "name": "keys",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "keys-375-dark.png"
+    },
+    {
+      "name": "security",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "security-375-dark.png"
+    },
+    {
+      "name": "system-security",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "system-security-375-dark.png"
+    },
+    {
+      "name": "shares",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "shares-375-dark.png"
+    },
+    {
+      "name": "backup",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "backup-375-dark.png"
+    },
+    {
+      "name": "transfer",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-375-dark.png"
+    },
+    {
+      "name": "settings",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "settings-375-dark.png"
+    },
+    {
+      "name": "reset-vault",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "reset-vault-375-dark.png"
+    },
+    {
+      "name": "dialog-passwords-create",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 8,
+      "screenshot": "dialog-passwords-create-375-dark.png"
+    },
+    {
+      "name": "dialog-cards-create",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-cards-create-375-dark.png"
+    },
+    {
+      "name": "dialog-notes-create",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-notes-create-375-dark.png"
+    },
+    {
+      "name": "dialog-files-create",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-files-create-375-dark.png"
+    },
+    {
+      "name": "dialog-identities-create",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 5,
+      "screenshot": "dialog-identities-create-375-dark.png"
+    },
+    {
+      "name": "dialog-keys-create",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 1,
+      "screenshot": "dialog-keys-create-375-dark.png"
+    },
+    {
+      "name": "dialog-keys-import",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-keys-import-375-dark.png"
+    },
+    {
+      "name": "dialog-totp-create",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-totp-create-375-dark.png"
+    },
+    {
+      "name": "totp-uri",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 1,
+      "screenshot": "totp-uri-375-dark.png"
+    },
+    {
+      "name": "totp-migration",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "totp-migration-375-dark.png"
+    },
+    {
+      "name": "dialog-backup-create",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-backup-create-375-dark.png"
+    },
+    {
+      "name": "dialog-system-security-create",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-system-security-create-375-dark.png"
+    },
+    {
+      "name": "note-detail",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 1,
+      "screenshot": "note-detail-375-dark.png"
+    },
+    {
+      "name": "note-edit",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-edit-375-dark.png"
+    },
+    {
+      "name": "note-discard",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-discard-375-dark.png"
+    },
+    {
+      "name": "note-delete",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-delete-375-dark.png"
+    },
+    {
+      "name": "csv-import",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 3,
+      "screenshot": "csv-import-375-dark.png"
+    },
+    {
+      "name": "csv-export",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 4,
+      "screenshot": "csv-export-375-dark.png"
+    },
+    {
+      "name": "password-edit",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "password-edit-375-dark.png"
+    },
+    {
+      "name": "profile-create",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "profile-create-375-dark.png"
+    },
+    {
+      "name": "profile-edit",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "profile-edit-375-dark.png"
+    },
+    {
+      "name": "attestation-claims",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "attestation-claims-375-dark.png"
+    },
+    {
+      "name": "attestation-result",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "attestation-result-375-dark.png"
+    },
+    {
+      "name": "key-detail",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "key-detail-375-dark.png"
+    },
+    {
+      "name": "transfer-receive",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-receive-375-dark.png"
+    },
+    {
+      "name": "transfer-devices",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-devices-375-dark.png"
+    },
+    {
+      "name": "pair-generate",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "pair-generate-375-dark.png"
+    },
+    {
+      "name": "pair-join",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "pair-join-375-dark.png"
+    },
+    {
+      "name": "transfer-discovery",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-discovery-375-dark.png"
+    },
+    {
+      "name": "reset-confirmation",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "reset-confirmation-375-dark.png"
+    },
+    {
+      "name": "settings-developer",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "settings-developer-375-dark.png"
+    },
+    {
+      "name": "accent-default",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-default-375-dark.png"
+    },
+    {
+      "name": "accent-ocean",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-ocean-375-dark.png"
+    },
+    {
+      "name": "accent-amethyst",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-amethyst-375-dark.png"
+    },
+    {
+      "name": "accent-sunset",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-sunset-375-dark.png"
+    },
+    {
+      "name": "passwords-empty",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passwords-empty-375-dark.png"
+    },
+    {
+      "name": "keyboard-focus",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "keyboard-focus-375-dark.png"
+    },
+    {
+      "name": "native-pair-default",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-pair-default-375-dark.png"
+    },
+    {
+      "name": "native-fill-default",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill-default-375-dark.png"
+    },
+    {
+      "name": "native-fill_card-default",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_card-default-375-dark.png"
+    },
+    {
+      "name": "native-fill_totp-default",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_totp-default-375-dark.png"
+    },
+    {
+      "name": "native-fill_profile-default",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_profile-default-375-dark.png"
+    },
+    {
+      "name": "native-save-default",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-save-default-375-dark.png"
+    },
+    {
+      "name": "native-review-default",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-review-default-375-dark.png"
+    },
+    {
+      "name": "native-passkey-get",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-passkey-get-375-dark.png"
+    },
+    {
+      "name": "native-passkey-create",
+      "width": 375,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-passkey-create-375-dark.png"
+    },
+    {
+      "name": "login",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-768-dark.png"
+    },
+    {
+      "name": "login-error",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-error-768-dark.png"
+    },
+    {
+      "name": "login-help",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-help-768-dark.png"
+    },
+    {
+      "name": "registration",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "registration-768-dark.png"
+    },
+    {
+      "name": "dashboard",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dashboard-768-dark.png"
+    },
+    {
+      "name": "navigation",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 1,
+      "screenshot": "navigation-768-dark.png"
+    },
+    {
+      "name": "passwords",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passwords-768-dark.png"
+    },
+    {
+      "name": "files",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "files-768-dark.png"
+    },
+    {
+      "name": "notes",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "notes-768-dark.png"
+    },
+    {
+      "name": "cards",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "cards-768-dark.png"
+    },
+    {
+      "name": "identities",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "identities-768-dark.png"
+    },
+    {
+      "name": "passkeys",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passkeys-768-dark.png"
+    },
+    {
+      "name": "totp",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "totp-768-dark.png"
+    },
+    {
+      "name": "keys",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 2,
+      "screenshot": "keys-768-dark.png"
+    },
+    {
+      "name": "security",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "security-768-dark.png"
+    },
+    {
+      "name": "system-security",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 19,
+      "screenshot": "system-security-768-dark.png"
+    },
+    {
+      "name": "shares",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "shares-768-dark.png"
+    },
+    {
+      "name": "backup",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "backup-768-dark.png"
+    },
+    {
+      "name": "transfer",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-768-dark.png"
+    },
+    {
+      "name": "settings",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "settings-768-dark.png"
+    },
+    {
+      "name": "reset-vault",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "reset-vault-768-dark.png"
+    },
+    {
+      "name": "dialog-passwords-create",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 33,
+      "screenshot": "dialog-passwords-create-768-dark.png"
+    },
+    {
+      "name": "dialog-cards-create",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-cards-create-768-dark.png"
+    },
+    {
+      "name": "dialog-notes-create",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 3,
+      "screenshot": "dialog-notes-create-768-dark.png"
+    },
+    {
+      "name": "dialog-files-create",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-files-create-768-dark.png"
+    },
+    {
+      "name": "dialog-identities-create",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 5,
+      "screenshot": "dialog-identities-create-768-dark.png"
+    },
+    {
+      "name": "dialog-keys-create",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 1,
+      "screenshot": "dialog-keys-create-768-dark.png"
+    },
+    {
+      "name": "dialog-keys-import",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 1,
+      "screenshot": "dialog-keys-import-768-dark.png"
+    },
+    {
+      "name": "dialog-totp-create",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 1,
+      "screenshot": "dialog-totp-create-768-dark.png"
+    },
+    {
+      "name": "totp-uri",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 4,
+      "screenshot": "totp-uri-768-dark.png"
+    },
+    {
+      "name": "totp-migration",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 1,
+      "screenshot": "totp-migration-768-dark.png"
+    },
+    {
+      "name": "dialog-backup-create",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-backup-create-768-dark.png"
+    },
+    {
+      "name": "dialog-system-security-create",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-system-security-create-768-dark.png"
+    },
+    {
+      "name": "note-detail",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 2,
+      "screenshot": "note-detail-768-dark.png"
+    },
+    {
+      "name": "note-edit",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-edit-768-dark.png"
+    },
+    {
+      "name": "note-discard",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-discard-768-dark.png"
+    },
+    {
+      "name": "note-delete",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-delete-768-dark.png"
+    },
+    {
+      "name": "csv-import",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 4,
+      "screenshot": "csv-import-768-dark.png"
+    },
+    {
+      "name": "csv-export",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 4,
+      "screenshot": "csv-export-768-dark.png"
+    },
+    {
+      "name": "password-edit",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 23,
+      "screenshot": "password-edit-768-dark.png"
+    },
+    {
+      "name": "profile-create",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "profile-create-768-dark.png"
+    },
+    {
+      "name": "profile-edit",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "profile-edit-768-dark.png"
+    },
+    {
+      "name": "attestation-claims",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "attestation-claims-768-dark.png"
+    },
+    {
+      "name": "attestation-result",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 1,
+      "screenshot": "attestation-result-768-dark.png"
+    },
+    {
+      "name": "key-detail",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 7,
+      "screenshot": "key-detail-768-dark.png"
+    },
+    {
+      "name": "transfer-receive",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-receive-768-dark.png"
+    },
+    {
+      "name": "transfer-devices",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-devices-768-dark.png"
+    },
+    {
+      "name": "pair-generate",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "pair-generate-768-dark.png"
+    },
+    {
+      "name": "pair-join",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "pair-join-768-dark.png"
+    },
+    {
+      "name": "transfer-discovery",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-discovery-768-dark.png"
+    },
+    {
+      "name": "reset-confirmation",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "reset-confirmation-768-dark.png"
+    },
+    {
+      "name": "settings-developer",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "settings-developer-768-dark.png"
+    },
+    {
+      "name": "accent-default",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-default-768-dark.png"
+    },
+    {
+      "name": "accent-ocean",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-ocean-768-dark.png"
+    },
+    {
+      "name": "accent-amethyst",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-amethyst-768-dark.png"
+    },
+    {
+      "name": "accent-sunset",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-sunset-768-dark.png"
+    },
+    {
+      "name": "passwords-empty",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passwords-empty-768-dark.png"
+    },
+    {
+      "name": "keyboard-focus",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "keyboard-focus-768-dark.png"
+    },
+    {
+      "name": "native-pair-default",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-pair-default-768-dark.png"
+    },
+    {
+      "name": "native-fill-default",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill-default-768-dark.png"
+    },
+    {
+      "name": "native-fill_card-default",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_card-default-768-dark.png"
+    },
+    {
+      "name": "native-fill_totp-default",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_totp-default-768-dark.png"
+    },
+    {
+      "name": "native-fill_profile-default",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_profile-default-768-dark.png"
+    },
+    {
+      "name": "native-save-default",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-save-default-768-dark.png"
+    },
+    {
+      "name": "native-review-default",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-review-default-768-dark.png"
+    },
+    {
+      "name": "native-passkey-get",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-passkey-get-768-dark.png"
+    },
+    {
+      "name": "native-passkey-create",
+      "width": 768,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-passkey-create-768-dark.png"
+    },
+    {
+      "name": "login",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-1280-dark.png"
+    },
+    {
+      "name": "login-error",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-error-1280-dark.png"
+    },
+    {
+      "name": "login-help",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "login-help-1280-dark.png"
+    },
+    {
+      "name": "registration",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 12,
+      "screenshot": "registration-1280-dark.png"
+    },
+    {
+      "name": "dashboard",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dashboard-1280-dark.png"
+    },
+    {
+      "name": "passwords",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passwords-1280-dark.png"
+    },
+    {
+      "name": "files",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "files-1280-dark.png"
+    },
+    {
+      "name": "notes",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "notes-1280-dark.png"
+    },
+    {
+      "name": "cards",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "cards-1280-dark.png"
+    },
+    {
+      "name": "identities",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "identities-1280-dark.png"
+    },
+    {
+      "name": "passkeys",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passkeys-1280-dark.png"
+    },
+    {
+      "name": "totp",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "totp-1280-dark.png"
+    },
+    {
+      "name": "keys",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "keys-1280-dark.png"
+    },
+    {
+      "name": "security",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "security-1280-dark.png"
+    },
+    {
+      "name": "system-security",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "system-security-1280-dark.png"
+    },
+    {
+      "name": "shares",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "shares-1280-dark.png"
+    },
+    {
+      "name": "backup",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "backup-1280-dark.png"
+    },
+    {
+      "name": "transfer",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-1280-dark.png"
+    },
+    {
+      "name": "settings",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "settings-1280-dark.png"
+    },
+    {
+      "name": "reset-vault",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "reset-vault-1280-dark.png"
+    },
+    {
+      "name": "dialog-passwords-create",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 12,
+      "screenshot": "dialog-passwords-create-1280-dark.png"
+    },
+    {
+      "name": "dialog-cards-create",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-cards-create-1280-dark.png"
+    },
+    {
+      "name": "dialog-notes-create",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-notes-create-1280-dark.png"
+    },
+    {
+      "name": "dialog-files-create",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-files-create-1280-dark.png"
+    },
+    {
+      "name": "dialog-identities-create",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 10,
+      "screenshot": "dialog-identities-create-1280-dark.png"
+    },
+    {
+      "name": "dialog-keys-create",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-keys-create-1280-dark.png"
+    },
+    {
+      "name": "dialog-keys-import",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-keys-import-1280-dark.png"
+    },
+    {
+      "name": "dialog-totp-create",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-totp-create-1280-dark.png"
+    },
+    {
+      "name": "totp-uri",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "totp-uri-1280-dark.png"
+    },
+    {
+      "name": "totp-migration",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "totp-migration-1280-dark.png"
+    },
+    {
+      "name": "dialog-backup-create",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-backup-create-1280-dark.png"
+    },
+    {
+      "name": "dialog-system-security-create",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "dialog-system-security-create-1280-dark.png"
+    },
+    {
+      "name": "note-detail",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-detail-1280-dark.png"
+    },
+    {
+      "name": "note-edit",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-edit-1280-dark.png"
+    },
+    {
+      "name": "note-discard",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-discard-1280-dark.png"
+    },
+    {
+      "name": "note-delete",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "note-delete-1280-dark.png"
+    },
+    {
+      "name": "csv-import",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "csv-import-1280-dark.png"
+    },
+    {
+      "name": "csv-export",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "csv-export-1280-dark.png"
+    },
+    {
+      "name": "password-edit",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 16,
+      "screenshot": "password-edit-1280-dark.png"
+    },
+    {
+      "name": "profile-create",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "profile-create-1280-dark.png"
+    },
+    {
+      "name": "profile-edit",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "profile-edit-1280-dark.png"
+    },
+    {
+      "name": "attestation-claims",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "attestation-claims-1280-dark.png"
+    },
+    {
+      "name": "attestation-result",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "attestation-result-1280-dark.png"
+    },
+    {
+      "name": "key-detail",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "key-detail-1280-dark.png"
+    },
+    {
+      "name": "transfer-receive",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-receive-1280-dark.png"
+    },
+    {
+      "name": "transfer-devices",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-devices-1280-dark.png"
+    },
+    {
+      "name": "pair-generate",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "pair-generate-1280-dark.png"
+    },
+    {
+      "name": "pair-join",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "pair-join-1280-dark.png"
+    },
+    {
+      "name": "transfer-discovery",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "transfer-discovery-1280-dark.png"
+    },
+    {
+      "name": "reset-confirmation",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "reset-confirmation-1280-dark.png"
+    },
+    {
+      "name": "settings-developer",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "settings-developer-1280-dark.png"
+    },
+    {
+      "name": "accent-default",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-default-1280-dark.png"
+    },
+    {
+      "name": "accent-ocean",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-ocean-1280-dark.png"
+    },
+    {
+      "name": "accent-amethyst",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-amethyst-1280-dark.png"
+    },
+    {
+      "name": "accent-sunset",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "accent-sunset-1280-dark.png"
+    },
+    {
+      "name": "passwords-empty",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "passwords-empty-1280-dark.png"
+    },
+    {
+      "name": "keyboard-focus",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "keyboard-focus-1280-dark.png"
+    },
+    {
+      "name": "native-pair-default",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-pair-default-1280-dark.png"
+    },
+    {
+      "name": "native-fill-default",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill-default-1280-dark.png"
+    },
+    {
+      "name": "native-fill_card-default",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_card-default-1280-dark.png"
+    },
+    {
+      "name": "native-fill_totp-default",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_totp-default-1280-dark.png"
+    },
+    {
+      "name": "native-fill_profile-default",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-fill_profile-default-1280-dark.png"
+    },
+    {
+      "name": "native-save-default",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-save-default-1280-dark.png"
+    },
+    {
+      "name": "native-review-default",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-review-default-1280-dark.png"
+    },
+    {
+      "name": "native-passkey-get",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-passkey-get-1280-dark.png"
+    },
+    {
+      "name": "native-passkey-create",
+      "width": 1280,
+      "lightStylesIdentical": true,
+      "changedLightPixels": 0,
+      "screenshot": "native-passkey-create-1280-dark.png"
+    }
+  ]
+}

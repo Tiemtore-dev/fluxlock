@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Install or remove the standalone securevault-cli binary. Dry-run unless --install or --uninstall is given."""
+"""Install or remove the standalone fluxlock binary. Dry-run unless --install or --uninstall is given."""
+from __future__ import annotations
 import argparse
 import hashlib
 import os
@@ -20,7 +21,11 @@ TARGETS = {
 
 def cli_binary_name(system: str | None = None) -> str:
     active = system or platform.system()
-    return 'securevault-cli.exe' if active == 'Windows' else 'securevault-cli'
+    return 'fluxlock.exe' if active == 'Windows' else 'fluxlock'
+
+
+def cli_alias_name(system: str | None = None) -> str:
+    return 'fl.exe' if (system or platform.system()) == 'Windows' else 'fl'
 
 
 def sha256_file(path: Path) -> str:
@@ -124,14 +129,14 @@ def path_instruction(directory: Path) -> str:
     return f'export PATH="{directory}:$PATH"'
 
 
-def completion_destination(shell: str) -> Path:
+def completion_destination(shell: str, command: str = 'fluxlock') -> Path:
     home = Path.home()
     if shell == 'bash':
-        return home / '.local/share/bash-completion/completions/securevault-cli'
+        return home / '.local/share/bash-completion/completions' / command
     if shell == 'zsh':
-        return home / '.zfunc/_securevault-cli'
+        return home / '.zfunc' / ('_' + command)
     if shell == 'fish':
-        return Path(os.environ.get('XDG_CONFIG_HOME', str(home / '.config'))) / 'fish/completions/securevault-cli.fish'
+        return Path(os.environ.get('XDG_CONFIG_HOME', str(home / '.config'))) / 'fish/completions' / (command + '.fish')
     raise ValueError('Shell non pris en charge.')
 
 
@@ -154,13 +159,23 @@ def run_install(args: argparse.Namespace) -> int:
     bin_dir = args.bin_dir.expanduser().absolute() if args.bin_dir else default_bin_dir()
     expected_name = cli_binary_name()
     destination = bin_dir / expected_name
+    alias = bin_dir / cli_alias_name()
 
     if args.uninstall:
+        if bin_dir.exists():
+            ensure_safe_directory(bin_dir)
+        # An unrelated fl command belongs to its owner. Refuse before removing
+        # either name if it cannot be matched to the installed primary binary.
+        if alias.exists() or alias.is_symlink():
+            if (not destination.is_file() or not alias.is_file()
+                    or sha256_file(alias) != sha256_file(destination)):
+                raise ValueError('Alias fl différent du binaire fluxlock ; retrait refusé.')
         if not destination.exists() and not destination.is_symlink():
             print(f'Aucune commande installée à {destination}')
             return 0
         if destination.is_dir() and not destination.is_symlink():
             raise ValueError('Refus de supprimer un répertoire.')
+        alias.unlink(missing_ok=True)
         destination.unlink()
         print(f'Commande supprimée : {destination}')
         return 0
@@ -178,38 +193,42 @@ def run_install(args: argparse.Namespace) -> int:
     print(f'Cible       : {target}')
     print(f'SHA-256     : {digest}')
     print(f'Destination : {destination}')
+    print(f'Alias       : {alias}')
     if not args.install:
         print('Simulation uniquement. Ajoutez --install pour installer le binaire autonome.')
         return 0
 
     ensure_safe_directory(bin_dir)
-    if destination.exists() or destination.is_symlink():
-        if destination.is_dir() and not destination.is_symlink():
-            raise ValueError('Un répertoire occupe déjà l’emplacement cible.')
-        same = (
-            not destination.is_symlink()
-            and destination.is_file()
-            and sha256_file(destination) == digest
-        )
-        if not same and not args.replace:
-            raise ValueError(
-                'Un autre binaire existe déjà à cet emplacement. Examinez-le avant d’utiliser --replace.'
+    for entry in (destination, alias):
+        if entry.exists() or entry.is_symlink():
+            if entry.is_dir() and not entry.is_symlink():
+                raise ValueError('Un répertoire occupe déjà l’emplacement cible.')
+            same = (
+                not entry.is_symlink()
+                and entry.is_file()
+                and sha256_file(entry) == digest
             )
+            if not same and not args.replace:
+                raise ValueError(
+                    f'Un autre fichier existe à {entry}. Examinez-le avant --replace.'
+                )
 
-    write_atomic_bytes(destination, source.read_bytes(), 0o755)
+    payload = source.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise ValueError('Le binaire source a changé pendant l’installation ; réessayez.')
+    write_atomic_bytes(alias, payload, 0o755)
+    write_atomic_bytes(destination, payload, 0o755)
 
     if not args.no_verify:
         machine = {'AMD64': 'x86_64', 'aarch64': 'arm64'}.get(platform.machine(), platform.machine())
         if TARGETS.get(target) == (platform.system(), machine):
-            completed = subprocess.run(
-                [str(destination), '--version'],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            if not completed.stdout.strip().startswith('securevault-cli '):
-                raise ValueError('Le binaire installé ne répond pas avec l’identité securevault-cli attendue.')
+            for entry in (destination, alias):
+                completed = subprocess.run(
+                    [str(entry), '--version'], check=True, capture_output=True,
+                    text=True, timeout=30,
+                )
+                if not completed.stdout.strip().startswith('fluxlock '):
+                    raise ValueError('Le binaire installé ne répond pas avec l’identité fluxlock attendue.')
 
     if args.completions:
         completed = subprocess.run(
@@ -220,9 +239,11 @@ def run_install(args: argparse.Namespace) -> int:
         )
         comp_dest = completion_destination(args.completions)
         write_atomic_bytes(comp_dest, completed.stdout, 0o644)
+        write_atomic_bytes(completion_destination(args.completions, 'fl'), completed.stdout, 0o644)
         print(f'Complétions : {comp_dest}')
 
     print('Installation terminée (aucune application graphique requise).')
+    print('Commandes : fluxlock et fl (même CLI, mêmes protections).')
     if not is_in_path(bin_dir):
         print('Ajoutez ce dossier à votre PATH :')
         print(f'    {path_instruction(bin_dir)}')
@@ -231,11 +252,11 @@ def run_install(args: argparse.Namespace) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', type=Path, help='Chemin du binaire securevault-cli à installer')
+    parser.add_argument('--binary', type=Path, help='Chemin du binaire fluxlock à installer')
     parser.add_argument('--bin-dir', type=Path, help='Répertoire binaire utilisateur cible')
     parser.add_argument('--install', action='store_true', help='Exécuter l’installation atomique')
     parser.add_argument('--replace', action='store_true', help='Remplacer un binaire différent existant')
-    parser.add_argument('--uninstall', action='store_true', help='Supprimer securevault-cli du répertoire cible')
+    parser.add_argument('--uninstall', action='store_true', help='Supprimer fluxlock du répertoire cible')
     parser.add_argument('--completions', choices=['bash', 'zsh', 'fish'], help='Installer les complétions shell')
     parser.add_argument('--no-verify', action='store_true', help='Ne pas exécuter --version après copie')
     args = parser.parse_args()

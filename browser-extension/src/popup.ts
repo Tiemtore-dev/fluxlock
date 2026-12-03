@@ -1,7 +1,7 @@
 import { preferences, savePreferences, type GeneratorMode, type Preferences } from './preferences.js'
 import type { DetectedContext } from './document.js'
 
-let settings: Preferences = { appearance: 'system', biometric: false, generatorMode: 'symbols', generatorLength: 32 }
+let settings: Preferences = { appearance: 'system', biometric: true, generatorMode: 'symbols', generatorLength: 32 }
 
 type CandidateEntry = { handle: string; username: string; has_totp?: boolean; related_origin?: string }
 type SaveCandidateEntry = { handle: string; title: string; hint: string }

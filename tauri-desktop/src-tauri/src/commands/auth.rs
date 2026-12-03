@@ -167,8 +167,14 @@ pub async fn local_login(
     state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<LoginResponse, String> {
-    let _lifecycle = state.auth_lifecycle.write().await;
-    unlock(&state, &context, credentials).await
+    let response = {
+        let _lifecycle = state.auth_lifecycle.write().await;
+        unlock(&state, &context, credentials).await?
+    };
+    if response.success {
+        crate::sync_commands::resume_sync_after_unlock(&state).await;
+    }
+    Ok(response)
 }
 
 pub(crate) async fn unlock(state: &AppState, context: &crate::vault::VaultContext, credentials: LoginRequest) -> Result<LoginResponse, String> {

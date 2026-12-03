@@ -5,6 +5,7 @@ import App from './App'
 import AutofillAuthPage from './pages/AutofillAuthPage'
 import { useAuthStore } from './stores/authStore'
 import './index.css'
+import './design-system/dark.css'
 import { initializeAppearance } from './lib/appearance'
 
 initializeAppearance()

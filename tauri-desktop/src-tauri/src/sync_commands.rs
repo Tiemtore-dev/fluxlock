@@ -126,7 +126,103 @@ pub(crate) async fn configure_content_peer_service(
         tm.discovery.start_mdns_discovery().await?;
         tm.start_registry_sync(&state).await?;
         *tm.visible.lock().await = true;
+        tm.discovery.notify_sync();
     }
+    Ok(())
+}
+
+/// Automatically resumes local mDNS/LAN discovery and registry/content sync after an
+/// interactive vault unlock when at least one paired content peer is explicitly enabled
+/// and network isolation mode is off.
+pub(crate) async fn resume_sync_after_unlock(state: &crate::AppState) {
+    let _life = state.auth_lifecycle.read().await;
+    if crate::validate_session(state).await.is_err() {
+        return;
+    }
+    if *state.isolation_mode.lock().await {
+        return;
+    }
+    let has_enabled_peer = {
+        let database = state.db.lock().await;
+        let Some(db) = database.as_ref() else {
+            return;
+        };
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM sync_content_peers WHERE enabled=1)",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap_or(false)
+    };
+    if !has_enabled_peer {
+        return;
+    }
+    let manager = state.transfer_manager.lock().await;
+    let Some(tm) = manager.as_ref() else {
+        return;
+    };
+    let should_resume = {
+        let store = tm.trust_store.lock().await;
+        store.is_unlocked() && store.is_sync_enabled() && !store.list_sync_devices().is_empty()
+    };
+    if !should_resume {
+        return;
+    }
+    if let Err(error) = tm.discovery.start_mdns_discovery().await {
+        debug_log!("Découverte mDNS non démarrée au déverrouillage : {error}");
+        return;
+    }
+    if let Err(error) = tm.start_registry_sync(state).await {
+        debug_log!("Synchronisation P2P non démarrée au déverrouillage : {error}");
+        return;
+    }
+    *tm.visible.lock().await = true;
+    tm.discovery.notify_sync();
+}
+
+#[tauri::command]
+pub async fn trigger_content_sync(
+    state: State<'_, AppState>,
+    context: VaultContext,
+) -> Result<(), String> {
+    trigger_content_sync_service(state.inner(), context).await
+}
+
+pub(crate) async fn trigger_content_sync_service(
+    state: &crate::AppState,
+    context: VaultContext,
+) -> Result<(), String> {
+    let _guard = crate::vault::access(state, &context).await?;
+    if *state.isolation_mode.lock().await {
+        return Err("Mode isolation activé — synchronisation réseau désactivée".into());
+    }
+    crate::validate_session(state).await?;
+    let has_enabled_peer: bool = {
+        let database = state.db.lock().await;
+        let db = database.as_ref().ok_or("Coffre indisponible")?;
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_content_peers WHERE enabled=1)")
+            .fetch_one(&db.pool)
+            .await
+            .map_err(journal::sql)?
+    };
+    if !has_enabled_peer {
+        return Err("Autorisez d’abord le contenu pour au moins un appareil appairé".into());
+    }
+    let manager = state.transfer_manager.lock().await;
+    let tm = manager.as_ref().ok_or("Transferts indisponibles")?;
+    {
+        let mut store = tm.trust_store.lock().await;
+        if !store.is_unlocked() || store.list_sync_devices().is_empty() {
+            return Err("Aucun appareil appairé disponible".into());
+        }
+        if !store.is_sync_enabled() {
+            store.set_sync_enabled(true)?;
+        }
+    }
+    tm.discovery.start_mdns_discovery().await?;
+    tm.start_registry_sync(state).await?;
+    *tm.visible.lock().await = true;
+    tm.discovery.notify_sync();
     Ok(())
 }
 #[derive(Serialize, sqlx::FromRow)]
@@ -308,4 +404,53 @@ pub(crate) async fn resolve_sync_conflict_service(
     )
     .await;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn content_sync_resumes_after_unlock_only_with_consent_and_without_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::vault::tests::state();
+        crate::vault::initialize(&state, dir.path()).await.unwrap();
+        let created = crate::vault::create(&state, crate::vault::CreateVaultRequest {
+            name: "Sync resume fixture".into(), username: "fixture".into(),
+            email: "fixture@example.test".into(), password: "synthetic sync resume master".into(),
+        }).await.unwrap();
+        let context = VaultContext { vault_id: created.vault.id, token: created.auth.token };
+        *state.isolation_mode.lock().await = false;
+        resume_sync_after_unlock(&state).await;
+        assert!(!*state.transfer_manager.lock().await.as_ref().unwrap().visible.lock().await);
+        assert!(trigger_content_sync_service(&state, context.clone()).await.is_err());
+        let remote_dir = tempfile::tempdir().unwrap();
+        let mut remote = crate::transfer::trust_store::TrustStore::load(remote_dir.path()).unwrap();
+        remote.unlock(&SecureKey::from_slice(&[93; 32])).unwrap();
+        let peer = remote.device_verifying_key_b64().unwrap();
+        state.transfer_manager.lock().await.as_ref().unwrap().trust_store.lock().await
+            .pair_device("Synthetic paired device", &peer).unwrap();
+        configure_content_peer_service(peer.clone(), true, None, &state, context.clone()).await.unwrap();
+        assert!(*state.transfer_manager.lock().await.as_ref().unwrap().visible.lock().await);
+        crate::commands::session::lock_session(&state).await;
+        let locked = VaultContext { vault_id: context.vault_id, token: None };
+        {
+            let _life = state.auth_lifecycle.write().await;
+            let response = crate::commands::auth::unlock(&state, &locked,
+                crate::LoginRequest { password: "synthetic sync resume master".into() }).await.unwrap();
+            assert!(response.success);
+        }
+        *state.isolation_mode.lock().await = true;
+        resume_sync_after_unlock(&state).await;
+        assert!(!*state.transfer_manager.lock().await.as_ref().unwrap().visible.lock().await);
+        *state.isolation_mode.lock().await = false;
+        resume_sync_after_unlock(&state).await;
+        assert!(*state.transfer_manager.lock().await.as_ref().unwrap().visible.lock().await);
+        let active = VaultContext { vault_id: locked.vault_id, token: state.session_token.lock().await.clone() };
+        trigger_content_sync_service(&state, active.clone()).await.unwrap();
+        configure_content_peer_service(peer, false, None, &state, active).await.unwrap();
+        crate::commands::session::lock_session(&state).await;
+        resume_sync_after_unlock(&state).await;
+        assert!(!*state.transfer_manager.lock().await.as_ref().unwrap().visible.lock().await);
+    }
 }

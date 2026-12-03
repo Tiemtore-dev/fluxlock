@@ -160,6 +160,8 @@ components:
 
 ## Overview
 
+Depuis le 3 décembre 2026, le thème sombre du front-end React possède sa spécification dans [tauri-desktop/DESIGN.md](tauri-desktop/DESIGN.md), avec ses métadonnées dans `tauri-desktop/.impeccable/design.json` et ses surcharges dans `tauri-desktop/src/design-system/dark.css`. Cette spécification locale fait autorité pour le sombre de l’application et de sa fenêtre d’autorisation. Le présent document conserve le système clair et la base historique partagée avec l’extension ; ses valeurs `dark-*` décrivent cette base, conservée dans `tokens.css`, et non les nouvelles surcharges de l’application.
+
 **Creative North Star: "Interface de travail discrète"**
 
 Une interface moderne, épurée et distinguée, selon la demande de refonte. Le contenu du coffre, les actions et le site destinataire sont les premiers repères. Le logo existant accompagne une composition sobre, sans illustration ajoutée.

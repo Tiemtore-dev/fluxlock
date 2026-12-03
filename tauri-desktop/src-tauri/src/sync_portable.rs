@@ -42,6 +42,46 @@ pub(crate) fn decode(table: &str, raw: &Value, key: &SecureKey) -> Result<Secret
     validate(table, &result.0)?;
     Ok(result)
 }
+/// Decodes an authenticated local snapshot for portable replication, normalizing
+/// benign historical representations (such as pre-v2.6 imported opaque keys or
+/// blank optional TOTP fields) without modifying local SQLite metadata or relaxing
+/// AEAD authentication.
+pub(crate) fn decode_for_replication(
+    table: &str,
+    raw: &Value,
+    key: &SecureKey,
+) -> Result<SecretValue, String> {
+    let mut result = decode_read(table, raw, key)?;
+    if table == "passwords"
+        && result.0["totp_secret"]
+            .as_str()
+            .is_some_and(|s| s.trim().is_empty())
+    {
+        crate::sync_journal::wipe_json(&mut result.0["totp_secret"]);
+        result.0["totp_secret"] = Value::Null;
+    }
+    if table == "secure_keys" {
+        if let (Some(alg), Some(data)) = (
+            result.0["algorithm"].as_str().map(str::to_owned),
+            result.0["key_data"].as_str().map(|s| Zeroizing::new(s.to_owned())),
+        ) {
+            if alg != "opaque" && !data.trim().is_empty() && data.len() <= 65_536 {
+                match secure_vault_crypto::key_material::normalize_key_material(&alg, &data) {
+                    Ok(normalized) => {
+                        crate::sync_journal::wipe_json(&mut result.0["key_data"]);
+                        result.0["key_data"] = Value::String(normalized.to_string());
+                    }
+                    Err(_) => {
+                        crate::sync_journal::wipe_json(&mut result.0["algorithm"]);
+                        result.0["algorithm"] = json!("opaque");
+                    }
+                }
+            }
+        }
+    }
+    validate(table, &result.0)?;
+    Ok(result)
+}
 /// Authenticated read permits recovery of historically unsupported material;
 /// replication and every new write still require the current format contract.
 pub(crate) fn decode_read(
@@ -503,5 +543,51 @@ mod legacy_read_tests {
         .unwrap()
         .into();
         assert!(decode("passwords", &raw, &key).is_err());
+    }
+
+    #[test]
+    fn replication_normalizes_authenticated_historical_keys_and_blank_totp_without_accepting_tampering() {
+        let key = SecureKey::new(vec![44; 32]);
+        let key_name =
+            crate::crypto::encrypt_field_secure("Imported GPG", &key, 1, "secure_keys", "key_name")
+                .unwrap();
+        let key_data = crate::crypto::encrypt_field_secure(
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlegacy-material\n-----END PGP PRIVATE KEY BLOCK-----",
+            &key,
+            1,
+            "secure_keys",
+            "key_data",
+        )
+        .unwrap();
+        let mut legacy_key = json!({
+            "id": 1,
+            "user_id": 1,
+            "crypto_id": Value::Null,
+            "key_name": key_name,
+            "key_type": "gpg",
+            "key_data": key_data,
+            "algorithm": "RSA-4096",
+        });
+        let replicated = decode_for_replication("secure_keys", &legacy_key, &key).unwrap();
+        assert_eq!(replicated.0["algorithm"], "opaque");
+        assert_eq!(replicated.0["key_type"], "gpg");
+
+        legacy_key["key_data"] = "v2:aad:corrupted".into();
+        assert!(decode_for_replication("secure_keys", &legacy_key, &key).is_err());
+
+        let pw_raw = json!({
+            "id": 1,
+            "user_id": 1,
+            "crypto_id": Value::Null,
+            "title": crate::crypto::encrypt_field_secure("Example", &key, 1, "passwords", "title").unwrap(),
+            "username": Value::Null,
+            "password": crate::crypto::encrypt_field_secure("secret", &key, 1, "passwords", "password").unwrap(),
+            "url": Value::Null,
+            "notes": Value::Null,
+            "category": Value::Null,
+            "totp_secret": crate::crypto::encrypt_field_secure("   ", &key, 1, "passwords", "totp_secret").unwrap(),
+        });
+        let pw_rep = decode_for_replication("passwords", &pw_raw, &key).unwrap();
+        assert!(pw_rep.0["totp_secret"].is_null());
     }
 }

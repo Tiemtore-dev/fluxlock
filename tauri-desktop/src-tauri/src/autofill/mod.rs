@@ -2183,11 +2183,22 @@ fn begin_authentication<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &st
         if let Err(error) = result {
             let _life = state.auth_lifecycle.write().await;
             let mut pending = state.autofill.pending.lock().await;
-            if let Some(p) = pending.as_mut().filter(|p| p.id == id && p.window == label) {
+            let fallback = if let Some(p) = pending.as_mut().filter(|p| p.id == id && p.window == label && !p.authenticated && Instant::now() < p.expires) {
                 p.key.take();
                 p.verifying = false;
-                p.auth_error = Some(error);
+                p.auth_error = None;
                 state.autofill.busy.store(false, Ordering::SeqCst);
+                true
+            } else { false };
+            drop(pending);
+            drop(_life);
+            if fallback {
+                if show_prompt(&app, &label, &id).is_err() {
+                    let mut pending = state.autofill.pending.lock().await;
+                    if let Some(p) = pending.as_mut().filter(|p| p.id == id && p.window == label) {
+                        p.auth_error = Some(error);
+                    }
+                }
             }
         }
     });

@@ -14,6 +14,7 @@ export function ContentSync({ active, disabled }: { active: boolean; disabled: b
   const visibility = useQuery({ queryKey: ['transferVisibility'], queryFn: transfer.getVisibility, enabled: active })
   const refresh = () => { void client.invalidateQueries({ queryKey: ['content-sync'] }); void client.invalidateQueries({ queryKey: ['content-conflicts'] }) }
   const configure = useMutation({ mutationFn: ({ peer, enabled }: { peer: string; enabled: boolean }) => contentSync.configurePeer(peer, enabled, enabled ? group.trim() : undefined), onSuccess: () => { setGroup(''); refresh(); void client.invalidateQueries({ queryKey: ['transferVisibility'] }); void client.invalidateQueries({ queryKey: ['sync-settings'] }) } })
+  const syncNow = useMutation({ mutationFn: contentSync.trigger, onSuccess: () => { refresh(); void visibility.refetch() } })
   const visibilityAction = useMutation({ mutationFn: transfer.setVisibility, onSuccess: () => { void visibility.refetch() } })
   return <section className="workspace-panel workspace-stack" aria-labelledby="content-sync-title">
     <h2 id="content-sync-title">Synchronisation du coffre</h2>
@@ -22,7 +23,7 @@ export function ContentSync({ active, disabled }: { active: boolean; disabled: b
       <p>Groupe de ce coffre : <code style={{ overflowWrap: 'anywhere' }}>{status.data.space}</code></p>
       <Input label="Groupe de votre autre appareil (pour rejoindre son coffre avant la première synchronisation)" value={group} onChange={e => setGroup(e.target.value)} autoComplete="off" spellCheck={false} disabled={disabled || configure.isPending} />
       <p className="workspace-label">{status.data.versions} versions conservées · {status.data.pending} en attente d’application · {status.data.receiving} réceptions incomplètes · {status.data.conflicts} objets à examiner</p>
-      <div className="workspace-actions"><Button variant="secondary" disabled={disabled || !visibility.isSuccess} loading={visibilityAction.isPending} onClick={() => visibilityAction.mutate(!visibility.data)}>{visibility.data ? 'Suspendre les échanges réseau' : 'Activer les échanges réseau'}</Button></div>
+      <div className="workspace-actions"><Button disabled={disabled || status.data.peers.length === 0} loading={syncNow.isPending} onClick={() => syncNow.mutate()}>Synchroniser maintenant</Button><Button variant="secondary" disabled={disabled || !visibility.isSuccess} loading={visibilityAction.isPending} onClick={() => visibilityAction.mutate(!visibility.data)}>{visibility.data ? 'Suspendre les échanges réseau' : 'Activer les échanges réseau'}</Button></div>
       {!devices.data?.devices.length && <p>Appairez d’abord votre autre appareil ci-dessous.</p>}
       <ul className="workspace-list">{devices.data?.devices.map(device => {
         const peer = status.data.peers.find(p => p.key === device.verifying_key)
@@ -31,7 +32,7 @@ export function ContentSync({ active, disabled }: { active: boolean; disabled: b
           <Button variant="secondary" disabled={disabled || configure.isPending} onClick={() => configure.mutate({ peer: device.verifying_key, enabled: !peer })}>{peer ? 'Désactiver le contenu' : 'Autoriser le contenu'}</Button>
         </li>
       })}</ul>
-      {(configure.error || visibilityAction.error) && <p role="alert" className="workspace-error">{String(configure.error || visibilityAction.error)}</p>}
+      {(configure.error || syncNow.error || visibilityAction.error) && <p role="alert" className="workspace-error">{String(configure.error || syncNow.error || visibilityAction.error)}</p>}
       {status.data.conflicts > 0 && <div className="workspace-stack"><h3>Versions à examiner</h3>
         <p>Les modifications concurrentes sont conservées. Examinez-les avant de choisir la version qui sera appliquée aux appareils. Les versions antérieures restent dans l’historique chiffré.</p>
         {conflicts.error && <p role="alert">{String(conflicts.error)}</p>}

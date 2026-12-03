@@ -99,7 +99,13 @@ impl SecureSession {
         timeout(RECV_TIMEOUT, reader.read_exact(&mut len_buf))
             .await
             .map_err(|_| "Timeout réception header (30s)".to_string())?
-            .map_err(|e| format!("Lecture len: {}", e))?;
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                    "Connexion interrompue par l’autre appareil avant la fin de l’échange".to_string()
+                } else {
+                    format!("Lecture len: {}", e)
+                }
+            })?;
 
         let len = u32::from_be_bytes(len_buf) as usize;
         if len > MAX_MESSAGE_SIZE + 16 { // +16 for AEAD tag

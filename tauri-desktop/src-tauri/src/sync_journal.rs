@@ -423,15 +423,74 @@ pub(crate) async fn prepare_page(
         .map_err(sql)?;
         let count = rows.len();
         for row in rows {
-            let raw: serde_json::Value =
-                serde_json::from_str(&row.source_snapshot).map_err(|_| err())?;
+            let raw: serde_json::Value = serde_json::from_str(&row.source_snapshot)
+                .map_err(|_| format!("{} (instantané {})", err(), row.entity_type))?;
             if raw["user_id"].as_i64() != Some(user) {
-                return Err(err());
+                return Err(format!("{} (propriétaire {})", err(), row.entity_type));
+            }
+            if row.entity_type == "passkeys" && row.op_kind == "TOMBSTONE" {
+                let any_replicated: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM sync_oplog WHERE user_id=? AND entity_uuid=? AND wire_version=2)",
+                )
+                .bind(user)
+                .bind(&row.entity_uuid)
+                .fetch_one(&db.pool)
+                .await
+                .map_err(sql)?;
+                let any_local_only: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM sync_oplog WHERE user_id=? AND entity_uuid=? AND wire_version=-1)",
+                )
+                .bind(user)
+                .bind(&row.entity_uuid)
+                .fetch_one(&db.pool)
+                .await
+                .map_err(sql)?;
+                if any_local_only && !any_replicated {
+                    sqlx::query(
+                        "UPDATE sync_oplog SET wire_version=-1 WHERE id=? AND wire_version=1",
+                    )
+                    .bind(row.id)
+                    .execute(&db.pool)
+                    .await
+                    .map_err(sql)?;
+                    continue;
+                }
             }
             let mut payload = if row.op_kind == "TOMBSTONE" {
                 crate::sync_portable::SecretValue(serde_json::Value::Null)
+            } else if row.entity_type == "passkeys"
+                && raw["private_key"]
+                    .as_str()
+                    .is_some_and(|s| !s.starts_with("v3:passkey:"))
+            {
+                // Pre-v3 passkeys require site re-enrollment and are strictly local to this device.
+                sqlx::query("UPDATE sync_oplog SET wire_version=-1 WHERE id=? AND wire_version=1")
+                    .bind(row.id)
+                    .execute(&db.pool)
+                    .await
+                    .map_err(sql)?;
+                continue;
             } else {
-                crate::sync_portable::decode(&row.entity_type, &raw, key)?
+                match crate::sync_portable::decode_for_replication(&row.entity_type, &raw, key) {
+                    Ok(v) => v,
+                    Err(reason)
+                        if row.entity_type == "passkeys"
+                            && reason == "Passkey propre à cet appareil, non réplicable" =>
+                    {
+                        sqlx::query(
+                            "UPDATE sync_oplog SET wire_version=-1 WHERE id=? AND wire_version=1",
+                        )
+                        .bind(row.id)
+                        .execute(&db.pool)
+                        .await
+                        .map_err(sql)?;
+                        continue;
+                    }
+                    Err(reason) if reason == err() => {
+                        return Err(format!("{} (table {})", err(), row.entity_type));
+                    }
+                    Err(reason) => return Err(reason),
+                }
             };
             if row.entity_type == "secure_files" && row.op_kind != "TOMBSTONE" {
                 let root = files.to_owned();
@@ -494,8 +553,22 @@ pub(crate) async fn prepare_page(
                 payload.0["blob_sha256"] = serde_json::json!(hash);
                 payload.0["file_size"] = serde_json::json!(size);
             }
-            let parents: Vec<String> =
+            let raw_parents: Vec<String> =
                 serde_json::from_str(&row.parents_json).map_err(|_| err())?;
+            let mut parents = Vec::with_capacity(raw_parents.len());
+            for parent in raw_parents {
+                let local_only: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM sync_oplog WHERE user_id=? AND op_id=? AND wire_version=-1)",
+                )
+                .bind(user)
+                .bind(&parent)
+                .fetch_one(&db.pool)
+                .await
+                .map_err(sql)?;
+                if !local_only {
+                    parents.push(parent);
+                }
+            }
             let wall: String =
                 sqlx::query_scalar("SELECT hlc_timestamp FROM sync_oplog WHERE id=?")
                     .bind(row.id)

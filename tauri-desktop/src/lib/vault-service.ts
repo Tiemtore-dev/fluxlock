@@ -919,6 +919,7 @@ export const contentSync = {
   status: () => invoke<ContentSyncStatus>('content_sync_status'),
   configurePeer: (peer: string, enabled: boolean, group?: string) =>
     invoke<void>('configure_content_peer', { peer, enabled, group: group || null }),
+  trigger: () => invoke<void>('trigger_content_sync'),
   conflicts: (after?: string) => invoke<ContentConflict[]>('get_sync_conflicts', { after: after || null }),
   version: (id: string, reveal = false) => invoke<Record<string, unknown> | null>('get_sync_version', { id, reveal }),
   resolve: (object: string, chosen: string) => invoke<void>('resolve_sync_conflict', { object, chosen }),

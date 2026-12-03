@@ -98,7 +98,16 @@ async fn ready(
   match &request.action{
    Action::Put{record,..}|Action::GenerateKey{record}|Action::ImportTotp{record}|Action::CsvImport{record} if !record.is_object()=>return Err(Failure{code:2,message:"Objet JSON requis pour cette commande".into()}),
    Action::Vaults=>return access::vaults(state).await.map_err(Failure::from),
-   Action::SelectVault{id}=>{let _life=state.auth_lifecycle.write().await;return crate::vault::select(state,id).await.and_then(json).map_err(Failure::from);},
+   Action::SelectVault{id}=>{
+    if request.vault.as_deref().is_some_and(|v|v!=id){return Err(Failure{code:2,message:"Les deux identifiants de coffre sont contradictoires".into()});}
+    let _life=state.auth_lifecycle.write().await;
+    // A CLI assertion of the current selection must not remount or lock it.
+    // Native selection still remounts after restore and requires a locked vault.
+    if state.db.lock().await.is_some(){
+     if let Some(current)=state.selected_vault.lock().await.as_ref().filter(|v|v.descriptor.id==*id){return json(&current.descriptor).map_err(Failure::from);}
+    }
+    return crate::vault::select(state,id).await.and_then(json).map_err(Failure::from);
+   },
    Action::Status=>return access::overview(state).await.map_err(Failure::from),
    Action::BackupInspect{path}=>return crate::backup_manager::read_backup_metadata(&super::dispatch::source(path).map_err(Failure::from)?).and_then(json).map_err(Failure::from),
    Action::CreateVault{name,username,email}=>{
@@ -232,9 +241,13 @@ async fn connection_with_context<S: StateSource, T: AsyncRead + AsyncWrite + Unp
 async fn secure_connection<S: StateSource, T: AsyncRead + AsyncWrite + Unpin>(
     source: S,
     stream: T,
+    identity: Arc<super::host::Identity>,
+    commands: Arc<tokio::sync::Mutex<()>>,
 ) -> Result<(), String> {
-    let (stream, context) = super::tls::accept(source.state(), stream).await?;
-    connection_with_context(source, stream, Some(context)).await
+    let (stream, context) = super::tls::accept_service(source.state(), stream, Some(&identity.key)).await?;
+    // Never let a second CLI request borrow a one-shot session and outlive its cleanup.
+    let _command = commands.lock().await;
+    connection_with_context(source, stream, context).await
 }
 
 /// Probe availability without sending application data or trusting a reply.
@@ -344,8 +357,22 @@ pub async fn request(root: &Path, request: &mut Request) -> Result<Option<Reply>
         Err(_) => return Err("Canal CLI indisponible".into()),
     };
     peer(&stream)?;
-    let mut stream = super::tls::connect(root, request, stream).await?;
-    if !request.action.requires_service_password() {
+    let (mut stream, host) = if request.action.host_channel() {
+        (super::tls::connect_host(root, stream).await?, true)
+    } else {
+        let key = super::tls::local_key(root, request).await?;
+        match super::tls::connect_with_key(&key, stream).await {
+            Ok(tls) => (tls, false),
+            Err(_) => {
+                // Locked GUI: reconnect using the separate authenticated process identity.
+                // No application data has been sent. Never fall back to direct SQLite access.
+                let stream = tokio::net::UnixStream::connect(&path).await.map_err(|_| "Canal CLI indisponible")?;
+                peer(&stream)?;
+                (super::tls::connect_host(root, stream).await?, true)
+            }
+        }
+    };
+    if !host && !request.action.requires_service_password() {
         use zeroize::Zeroize;
         request.password.zeroize();
     }
@@ -408,13 +435,15 @@ pub(crate) async fn serve_local_ready<S: StateSource>(
     let path = endpoint(&root)?;
     let display = path.to_string_lossy().into_owned();
     let (listener, _socket) = bind_socket(path).await?;
+    let identity = Arc::new(super::host::Identity::publish(&root)?);
+    let commands = Arc::new(tokio::sync::Mutex::new(()));
     if let Some(tx) = ready {
         let _ = tx.send(display);
     }
     let mut jobs = JoinSet::new();
     loop {
         tokio::select! {
-         accepted=listener.accept(),if jobs.len()<4=>{let(stream,_)=accepted.map_err(|_|"Écoute CLI interrompue")?;if peer(&stream).is_err(){continue;}let source=source.clone();jobs.spawn(async move{let _=secure_connection(source,stream).await;});},
+         accepted=listener.accept(),if jobs.len()<4=>{let(stream,_)=accepted.map_err(|_|"Écoute CLI interrompue")?;if peer(&stream).is_err(){continue;}let source=source.clone();let identity=identity.clone();let commands=commands.clone();jobs.spawn(async move{let _=secure_connection(source,stream,identity,commands).await;});},
          _=jobs.join_next(),if !jobs.is_empty()=>{},
          _=shutdown.changed()=>break,
         }
@@ -441,8 +470,21 @@ pub async fn request(root: &Path, request: &mut Request) -> Result<Option<Reply>
         Err(_) => return Err("Canal CLI occupé ou inaccessible".into()),
     };
     super::windows_peer::verify_server(&client)?;
-    let mut client = super::tls::connect(root, request, client).await?;
-    if !request.action.requires_service_password() {
+    let (mut client, host) = if request.action.host_channel() {
+        (super::tls::connect_host(root, client).await?, true)
+    } else {
+        let key = super::tls::local_key(root, request).await?;
+        match super::tls::connect_with_key(&key, client).await {
+            Ok(tls) => (tls, false),
+            Err(_) => {
+                let client = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint(root)?)
+                    .map_err(|_| "Canal CLI indisponible")?;
+                super::windows_peer::verify_server(&client)?;
+                (super::tls::connect_host(root, client).await?, true)
+            }
+        }
+    };
+    if !host && !request.action.requires_service_password() {
         use zeroize::Zeroize;
         request.password.zeroize();
     }
@@ -467,13 +509,15 @@ pub(crate) async fn serve_local_ready<S: StateSource>(
 ) -> Result<(), String> {
     let name = endpoint(&root)?;
     let mut listener = crate::autofill::windows_pipe::create(&name, true)?;
+    let identity = Arc::new(super::host::Identity::publish(&root)?);
+    let commands = Arc::new(tokio::sync::Mutex::new(()));
     if let Some(tx) = ready {
         let _ = tx.send(name.clone());
     }
     let mut jobs = JoinSet::new();
     loop {
         tokio::select! {
-         connected=listener.connect(),if jobs.len()<4=>{connected.map_err(|_|"Écoute CLI interrompue")?;let stream=std::mem::replace(&mut listener,crate::autofill::windows_pipe::create(&name,false)?);if super::windows_peer::verify_client(&stream).is_err(){continue;}let source=source.clone();jobs.spawn(async move{let _=secure_connection(source,stream).await;});},
+         connected=listener.connect(),if jobs.len()<4=>{connected.map_err(|_|"Écoute CLI interrompue")?;let stream=std::mem::replace(&mut listener,crate::autofill::windows_pipe::create(&name,false)?);if super::windows_peer::verify_client(&stream).is_err(){continue;}let source=source.clone();let identity=identity.clone();let commands=commands.clone();jobs.spawn(async move{let _=secure_connection(source,stream,identity,commands).await;});},
          _=jobs.join_next(),if !jobs.is_empty()=>{},
          _=shutdown.changed()=>break,
         }
@@ -790,7 +834,7 @@ mod tests {
             version: 1,
             vault: None,
             password: "synthetic wire master".into(),
-            action: Action::Status,
+            action: Action::List { kind: super::super::model::Kind::Passwords, offset: 0, limit: 10 },
             ttl: 30,
         };
         let result = request(dir.path(), &mut command).await.unwrap().unwrap();
@@ -798,4 +842,62 @@ mod tests {
         assert!(command.password.is_empty());
         task.await.unwrap();
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn locked_gui_supports_management_switching_and_password_verified_one_shots() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(crate::vault::tests::state());
+        crate::vault::initialize(&state, dir.path()).await.unwrap();
+        let password = "synthetic locked GUI master";
+        let create = || crate::vault::CreateVaultRequest {
+            name: "IPC fixture".into(), username: "fixture".into(),
+            email: "fixture@example.test".into(), password: password.into(),
+        };
+        let first = crate::vault::create(&state, create()).await.unwrap();
+        crate::commands::session::lock_session(&state).await;
+        let second = crate::vault::create(&state, create()).await.unwrap();
+        let token = state.session_token.lock().await.clone();
+        let mut status = Request { version: 1, vault: None, password: String::new(), action: Action::Status, ttl: 30 };
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let source = state.clone();
+        let root = dir.path().to_owned();
+        let serving = tokio::spawn(async move { serve_local_ready(source, root, shutdown, Some(tx)).await });
+        tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().unwrap();
+        assert!(request(dir.path(), &mut status).await.unwrap().unwrap().ok);
+        let command = |action, password: &str| Request { version: 1, vault: None, password: password.into(), action, ttl: 30 };
+        let mut list = command(Action::Vaults, "");
+        assert!(request(dir.path(), &mut list).await.unwrap().unwrap().ok);
+        let mut same = command(Action::SelectVault { id: second.vault.id.clone() }, "");
+        assert!(request(dir.path(), &mut same).await.unwrap().unwrap().ok);
+        assert_eq!(*state.session_token.lock().await, token, "idempotent selection locked the GUI");
+        let mut other = command(Action::SelectVault { id: first.vault.id.clone() }, "");
+        assert!(!request(dir.path(), &mut other).await.unwrap().unwrap().ok);
+        let mut lock = command(Action::Lock, "");
+        assert!(request(dir.path(), &mut lock).await.unwrap().unwrap().ok);
+        assert!(request(dir.path(), &mut other).await.unwrap().unwrap().ok);
+        // Knowing the transport seed alone must never unlock or reveal a vault.
+        let raw = tokio::net::UnixStream::connect(endpoint(dir.path()).unwrap()).await.unwrap();
+        let mut raw = super::super::tls::connect_host(dir.path(), raw).await.unwrap();
+        write(&mut raw, &command(Action::List { kind: super::super::model::Kind::Passwords, offset: 0, limit: 10 }, "")).await.unwrap();
+        let refused: Reply = read(&mut raw).await.unwrap();
+        assert!(!refused.ok);
+        assert!(state.session_token.lock().await.is_none());
+        let mut read = command(Action::List { kind: super::super::model::Kind::Passwords, offset: 0, limit: 10 }, password);
+        assert!(request(dir.path(), &mut read).await.unwrap().unwrap().ok);
+        assert_eq!(read.vault.as_deref(), Some(first.vault.id.as_str()));
+        assert!(read.password.is_empty());
+        assert!(state.session_token.lock().await.is_none(), "one-shot left GUI unlocked");
+        assert!(state.vault_session.lock().await.is_none());
+        let mut wrong = command(Action::Unlock, "incorrect synthetic master");
+        assert!(request(dir.path(), &mut wrong).await.is_err());
+        assert!(state.session_token.lock().await.is_none());
+        let mut retry = command(Action::Unlock, password);
+        assert!(request(dir.path(), &mut retry).await.unwrap().unwrap().ok);
+        assert!(state.session_token.lock().await.is_none());
+        stop.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), serving).await.unwrap().unwrap().unwrap();
+        assert!(super::super::host::read(dir.path()).is_err());
+    }
+
 }

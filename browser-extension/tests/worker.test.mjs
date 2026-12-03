@@ -5,6 +5,7 @@ import { memoryApis } from './chrome-memory.mjs'
 
 const memory = memoryApis()
 let listener, connectListener, documentId = 'doc-one', nativeAuthenticated = false, nativeCalls = [], inserted = [], connections = 0
+let biometricAvailable = false
 let cardCompatible = true, cardIframeMode = false, saveReviewSupported = true, v2Capabilities = false, nativeMode = 'login', captureReference
 let candidateEntries = [
   { handle: '1'.repeat(64), username: 'one@example.test' },
@@ -62,7 +63,7 @@ Channel.prototype.open = async function () {
       ? ['save_review_v1', 'save_review_v2', 'biometric_v1', 'browser_info_v1', 'totp_v1', 'card_copy_v1', 'profiles_v1', 'related_origins_v1']
       : ['save_review_v1']
     : []
-  this.welcome = { state: 'connected', capabilities: caps }
+  this.welcome = { state: 'connected', capabilities: caps, biometric_available: biometricAvailable }
   this.fingerprint = 'test'
 }
 Channel.prototype.request = async function (message) {
@@ -376,4 +377,33 @@ test('v0.6 save_review_v2, related origins, profiles and blind iframe card copy 
   const profDone = await call({ op: 'status' })
   assert.equal(profDone.state, 'filled')
   assert.equal(inserted[0].profile.city, 'Paris')
+})
+
+
+test('enrolled biometrics are requested directly, respecting password fallback and the explicit preference', async () => {
+  saveReviewSupported = true
+  v2Capabilities = true
+  biometricAvailable = true
+  await chrome.storage.local.remove('preferences')
+  for (const scenario of [
+    { enrolled: true, message: { op: 'start' }, expected: true },
+    { enrolled: true, message: { op: 'start_password' }, expected: false },
+    { enrolled: true, message: { op: 'start_smart', biometric: false }, expected: false },
+    { enrolled: false, message: { op: 'start' }, expected: false },
+  ]) {
+    biometricAvailable = scenario.enrolled
+    nativeAuthenticated = false
+    nativeCalls = []
+    const response = await call(scenario.message)
+    assert.equal(response.state, 'auth_required')
+    const begin = nativeCalls.find(c => c.op === 'begin_fill')
+    assert.equal(begin?.biometric === true, scenario.expected)
+    await call({ op: 'cancel' })
+  }
+  biometricAvailable = true
+  await chrome.storage.local.set({ preferences: { biometric: false } })
+  nativeCalls = []
+  await call({ op: 'start' })
+  assert.equal(nativeCalls.find(c => c.op === 'begin_fill')?.biometric, undefined)
+  await call({ op: 'cancel' })
 })

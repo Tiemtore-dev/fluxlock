@@ -58,6 +58,7 @@ pub struct DiscoveryService {
     lan_peers: Arc<Mutex<HashMap<String, LanPeer>>>,
     offer_port: Arc<AtomicU16>,
     sync_port: Arc<AtomicU16>,
+    sync_wake: Arc<tokio::sync::Notify>,
     instance_name: String,
     service_instance: String,
     mdns_daemon: Arc<Mutex<Option<mdns_sd::ServiceDaemon>>>,
@@ -78,6 +79,7 @@ impl DiscoveryService {
             lan_peers: Arc::new(Mutex::new(HashMap::new())),
             offer_port: Arc::new(AtomicU16::new(0)),
             sync_port: Arc::new(AtomicU16::new(0)),
+            sync_wake: Arc::new(tokio::sync::Notify::new()),
             instance_name: instance_name.to_string(),
             service_instance: format!("FluXlock-{}", uuid::Uuid::new_v4().simple()),
             mdns_daemon: Arc::new(Mutex::new(None)),
@@ -86,6 +88,14 @@ impl DiscoveryService {
             trusted_fingerprints: Arc::new(Mutex::new(Vec::new())),
             device_fingerprint: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub(crate) fn sync_wake(&self) -> Arc<tokio::sync::Notify> {
+        self.sync_wake.clone()
+    }
+
+    pub(crate) fn notify_sync(&self) {
+        self.sync_wake.notify_waiters();
     }
 
     /// V-08: Met à jour les empreintes de confiance et le fingerprint de cet appareil.
@@ -157,6 +167,7 @@ impl DiscoveryService {
 
     fn collect_mdns_peers(&self, receiver: mdns_sd::Receiver<mdns_sd::ServiceEvent>, service: &'static str) {
         let peers = self.peers.clone();
+        let sync_wake = self.sync_wake.clone();
         let own_instance = format!("{}.{service}", self.service_instance);
         let suffix = format!(".{service}");
         let task = tokio::spawn(async move {
@@ -172,6 +183,9 @@ impl DiscoveryService {
                         let endpoints = mdns_endpoints(&info, name);
                         let fingerprint = info.get_property_val_str("fingerprint").map(str::to_owned);
                         peers.lock().await.insert(fullname, MdnsPeer { endpoints, fingerprint });
+                        if service == REGISTRY_MDNS_SERVICE {
+                            sync_wake.notify_waiters();
+                        }
                     }
                     mdns_sd::ServiceEvent::ServiceRemoved(_, fullname) => {
                         peers.lock().await.remove(&fullname);
@@ -263,18 +277,18 @@ impl DiscoveryService {
 
         // ── Announce task: send periodic UDP broadcasts (seulement si visible, E-01) ──
         let socket_tx = socket.clone();
-        let name_tx = own_name.clone();
+        let name_tx = own_name.replace('|', "-");
         let visible_flag = self.visible.clone();
         let device_fp = self.device_fingerprint.clone();
         let task = tokio::spawn(async move {
             let mut send_error_count: u32 = 0;
             loop {
                 let transfer_port = offer_port.load(Ordering::Relaxed);
-                if transfer_port != 0 || *visible_flag.lock().await {
+                let active_sync_port = sync_port.load(Ordering::Relaxed);
+                if transfer_port != 0 || (active_sync_port != 0 && *visible_flag.lock().await) || *visible_flag.lock().await {
                     // V-08: include device fingerprint in beacon for trust verification
                     let fp = device_fp.lock().await.clone().unwrap_or_default();
-                    let sync_port = sync_port.load(Ordering::Relaxed);
-                    let msg = format!("FLUXLOCK|{name_tx}|{transfer_port}|{fp}|{sync_port}");
+                    let msg = format!("FLUXLOCK|{name_tx}|{transfer_port}|{fp}|{active_sync_port}");
                     for target in &broadcast_targets {
                         if let Err(e) = socket_tx.send_to(msg.as_bytes(), target).await {
                             // Only log first few errors to avoid log spam
@@ -296,53 +310,55 @@ impl DiscoveryService {
         // ── Listen task: receive announcements from other devices ──
         let own_ips_rx = own_ips;
         let trusted_fps = self.trusted_fingerprints.clone();
+        let sync_wake = self.sync_wake.clone();
         let task = tokio::spawn(async move {
             let mut buf = [0u8; 512];
             loop {
                 match socket.recv_from(&mut buf).await {
                     Ok((n, addr)) => {
                         let msg = String::from_utf8_lossy(&buf[..n]);
-                        if let Some(rest) = msg.strip_prefix("FLUXLOCK|") {
-                            // V-08: parse format "name|port|fingerprint" (fingerprint optional for compat)
-                            let parts: Vec<&str> = rest.splitn(3, '|').collect();
-                            if parts.len() >= 2 {
-                                let name = parts[0].to_string();
-                                let Ok(port) = parts[1].trim().parse::<u16>() else { continue };
-                                let peer_fp = if parts.len() >= 3 {
-                                    parts[2].trim().to_string()
-                                } else {
-                                    String::new()
-                                };
+                        if let Some((name, port, peer_fp, parsed_sync_port)) = parse_lan_beacon(&msg) {
+                            // Skip our own announcements (by IP)
+                            let source_ip = addr.ip().to_string();
+                            let clean_ip = source_ip
+                                .strip_prefix("::ffff:")
+                                .unwrap_or(&source_ip)
+                                .to_string();
+                            if own_ips_rx.iter().any(|ip| ip == &clean_ip) {
+                                continue;
+                            }
+                            // V-08: check if fingerprint matches a trusted peer
+                            let verified = if !peer_fp.is_empty() {
+                                trusted_fps.lock().await.iter().any(|fp| fp == &peer_fp)
+                            } else {
+                                false
+                            };
 
-                                // Skip our own announcements (by IP)
-                                let source_ip = addr.ip().to_string();
-                                let clean_ip = source_ip
-                                    .strip_prefix("::ffff:")
-                                    .unwrap_or(&source_ip)
-                                    .to_string();
-                                if own_ips_rx.iter().any(|ip| ip == &clean_ip) {
-                                    continue;
-                                }
-                                // V-08: check if fingerprint matches a trusted peer
-                                let verified = if !peer_fp.is_empty() {
-                                    trusted_fps.lock().await.iter().any(|fp| fp == &peer_fp)
-                                } else {
-                                    false
-                                };
-
-                                let peer = DiscoveredPeer {
-                                    name: name.clone(),
-                                    addr: clean_ip.clone(),
-                                    port,
-                                    method: "LAN".to_string(),
-                                    verified,
-                                };
-                                peers.lock().await.insert(clean_ip, LanPeer {
+                            let peer = DiscoveredPeer {
+                                name,
+                                addr: clean_ip.clone(),
+                                port,
+                                method: "LAN".to_string(),
+                                verified,
+                            };
+                            let should_wake_sync = {
+                                let mut guard = peers.lock().await;
+                                let wake = parsed_sync_port != 0
+                                    && guard.get(&clean_ip).is_none_or(|old| {
+                                        old.sync_port != parsed_sync_port
+                                            || old.fingerprint != peer_fp
+                                            || old.seen.elapsed() >= BEACON_TTL
+                                    });
+                                guard.insert(clean_ip, LanPeer {
                                     peer,
                                     fingerprint: peer_fp,
-                                    sync_port: parts.get(3).and_then(|port| port.parse().ok()).unwrap_or(0),
+                                    sync_port: parsed_sync_port,
                                     seen: Instant::now(),
                                 });
+                                wake
+                            };
+                            if should_wake_sync {
+                                sync_wake.notify_waiters();
                             }
                         }
                     }
@@ -673,5 +689,59 @@ pub async fn discover_receiver_peer(timeout_secs: u64) -> Result<DiscoveredPeer,
                 return Err("Timeout : aucun receiver trouvé via mDNS".to_string());
             }
         }
+    }
+}
+
+/// Parse un beacon UDP LAN `FLUXLOCK|<name>|<transfer_port>[|<fingerprint>[|<sync_port>]]`.
+pub(crate) fn parse_lan_beacon(msg: &str) -> Option<(String, u16, String, u16)> {
+    let rest = msg.strip_prefix("FLUXLOCK|")?;
+    let parts: Vec<&str> = rest.splitn(5, '|').collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let name = parts[0].trim();
+    if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+        return None;
+    }
+    let transfer_port = parts[1].trim().parse::<u16>().ok()?;
+    let fingerprint = parts
+        .get(2)
+        .map(|s| s.trim())
+        .filter(|s| s.len() <= 128 && !s.chars().any(char::is_control))
+        .unwrap_or("")
+        .to_string();
+    let sync_port = parts
+        .get(3)
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .unwrap_or(0);
+    Some((name.to_string(), transfer_port, fingerprint, sync_port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lan_beacon_parser_extracts_fingerprint_and_sync_port_without_corruption() {
+        let fp = "a1b2c3d4e5f60123456789abcdef0123456789abcdef0123456789abcdef0123";
+        let full = format!("FLUXLOCK|MacBook-Air|0|{fp}|54321");
+        let parsed = parse_lan_beacon(&full).expect("valid 4-field beacon");
+        assert_eq!(parsed.0, "MacBook-Air");
+        assert_eq!(parsed.1, 0);
+        assert_eq!(parsed.2, fp);
+        assert_eq!(parsed.3, 54321);
+
+        let three = format!("FLUXLOCK|Desktop|52820|{fp}");
+        let parsed3 = parse_lan_beacon(&three).expect("valid 3-field beacon");
+        assert_eq!(parsed3, ("Desktop".into(), 52820, fp.into(), 0));
+
+        let two = "FLUXLOCK|Phone|52820";
+        let parsed2 = parse_lan_beacon(two).expect("valid 2-field beacon");
+        assert_eq!(parsed2, ("Phone".into(), 52820, String::new(), 0));
+
+        assert!(parse_lan_beacon("INVALID|Phone|52820").is_none());
+        assert!(parse_lan_beacon("FLUXLOCK||52820").is_none());
+        assert!(parse_lan_beacon("FLUXLOCK|Bad\nName|52820").is_none());
+        assert!(parse_lan_beacon("FLUXLOCK|Phone|99999").is_none());
     }
 }

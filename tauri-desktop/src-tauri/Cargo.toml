@@ -6,7 +6,7 @@ authors = ["SecureVault Team"]
 license = "MIT"
 repository = ""
 edition = "2021"
-default-run = "fluxlock"
+default-run = "fluxlock-desktop"
 
 # Retain SQLx 0.7 APIs while bundling the SQLite security fixes. See vendor notice.
 [patch.crates-io]
@@ -90,7 +90,7 @@ name = "fluxlock_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "fluxlock"
+name = "fluxlock-desktop"
 path = "src/main.rs"
 
 [features]
