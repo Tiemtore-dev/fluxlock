@@ -7,6 +7,28 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.7.0] - 2026-12-03
+
+### Interface et CLI
+
+- Thème sombre harmonisé sur les pages, formulaires et dialogues, avec conservation des états sensibles et du focus clavier.
+- Commande console renommée `fluxlock`, alias `fl` installé depuis l’application ou l’archive autonome ; lanceur graphique interne `fluxlock-desktop`.
+- Réponses lisibles en texte par défaut ; erreurs sur stderr et séquences de contrôle terminal neutralisées. Les scripts doivent utiliser explicitement `--json`, y compris avec une sortie redirigée ; `rpc` reste en JSON.
+- Installation et retrait des deux noms protégés contre le remplacement ou la suppression implicite d’une commande étrangère.
+
+### Synchronisation et extension 0.6.1
+
+- Reprise de la découverte et de la synchronisation après déverrouillage, parsing LAN corrigé et fermeture TLS propre.
+- Compatibilité des versions historiques du journal, sans réécriture des instantanés ni contournement des vérifications cryptographiques.
+- Relais Native Messaging lancé avant l’interface graphique ; choix biométrique fondé sur l’enrôlement existant et recours au mot de passe conservé.
+- Gestion CLI disponible sur un coffre verrouillé via le canal local authentifié ; commandes sensibles toujours vérifiées et sessions ponctuelles nettoyées.
+
+### Migration et validation
+
+- Remplacer les invocations `securevault-cli` par `fluxlock` ou `fl` et ajouter `--json` aux scripts qui analysent les réponses.
+- Les anciennes installations ne sont pas retirées automatiquement. Aucun changement du format de coffre par le renommage ou le thème.
+- La publication passe par les suites CI natives, les vérifications Android/extension et le pipeline de signature existant.
+
 ## [2.6.1] - 2026-11-29
 
 ### Correction du démarrage Android
