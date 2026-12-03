@@ -253,6 +253,11 @@ impl Service {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+pub(crate) async fn supervisor_tick_for_test(state: &AppState) -> (Option<String>, bool) {
+    ipc::supervisor_tick(state).await
+}
 fn selected(state: &AppState) -> impl std::future::Future<Output = Result<String, String>> + '_ {
     async {
         Ok(state
@@ -2231,7 +2236,9 @@ fn show_prompt<R: tauri::Runtime>(
             let label = window_label.clone();
             tauri::async_runtime::spawn(async move {
                 let state = app.state::<AppState>();
-                let _life = state.auth_lifecycle.write().await;
+                // Discarding this window's capability does not change the
+                // ordinary vault session. Serialize against auth writers.
+                let _life = state.auth_lifecycle.read().await;
                 let mut guard = state.autofill.pending.lock().await;
                 if guard.as_ref().is_some_and(|p| {
                     p.id == id

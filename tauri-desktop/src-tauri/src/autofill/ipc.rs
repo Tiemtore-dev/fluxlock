@@ -162,32 +162,29 @@ pub async fn boot(app: tauri::AppHandle) {
     }
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let _life = state.auth_lifecycle.write().await;
-        let mut pending = state.autofill.pending.lock().await;
-        if pending
-            .as_ref()
-            .is_some_and(|p| Instant::now() >= p.expires)
-        {
-            if let Some(p) = pending.take() {
-                if let Some(w) = app.get_webview_window(&p.window) {
-                    let _ = w.close();
-                }
-            }
-            state.autofill.busy.store(false, Ordering::SeqCst);
+        let (window, locked) = supervisor_tick(&state).await;
+        if let Some(window) = window {
+            if let Some(window) = app.get_webview_window(&window) { let _ = window.close(); }
         }
-        drop(pending);
-        state.autofill.expire_leases().await;
-        if state.current_user_id.lock().await.is_some() {
-            let minutes = *state.auto_lock_minutes.lock().await;
-            if minutes > 0
-                && state.last_activity.lock().await.elapsed()
-                    >= Duration::from_secs(minutes.saturating_mul(60))
-            {
-                crate::commands::session::lock_session(&state).await;
-                let _ = app.emit("autofill-vault-locked", ());
-            }
-        }
+        if locked { let _ = app.emit("autofill-vault-locked", ()); }
     }
+}
+
+pub(super) async fn supervisor_tick(state: &AppState) -> (Option<String>, bool) {
+    // These capabilities have their own mutexes. A shared lifecycle guard
+    // excludes authentication/revocation writers without cancelling content
+    // exchanges merely because this one-second timer ran.
+    let life = state.auth_lifecycle.read().await;
+    let mut pending = state.autofill.pending.lock().await;
+    let window = if pending.as_ref().is_some_and(|p| Instant::now() >= p.expires) {
+        state.autofill.busy.store(false, Ordering::SeqCst);
+        pending.take().map(|p| p.window.clone())
+    } else { None };
+    drop(pending);
+    state.autofill.expire_leases().await;
+    drop(life);
+    let locked = crate::commands::session::expire_inactive_session(state).await;
+    (window, locked)
 }
 pub async fn start_listener(app: tauri::AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();

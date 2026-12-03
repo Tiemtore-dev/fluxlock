@@ -385,6 +385,63 @@ async fn sync_lease_keeps_session_available_while_database_is_busy() {
     drop(database);
     tokio::time::timeout(std::time::Duration::from_secs(1), lease).await.unwrap().unwrap();
 }
+
+fn status_state(runtime: &crate::transfer::content_sync::Runtime) -> crate::AppState {
+    let mut state = crate::vault::tests::state();
+    state.auth_lifecycle = runtime.lifecycle.clone();
+    state.vault_session = runtime.session.clone();
+    state.db = runtime.db.clone();
+    state.session_token = runtime.token.clone();
+    state.session = runtime.token.clone();
+    state.last_activity = runtime.activity.clone();
+    state.auto_lock_minutes = runtime.lock_minutes.clone();
+    state.current_user_id = Arc::new(tokio::sync::Mutex::new(Some(1)));
+    state.selected_vault = Arc::new(tokio::sync::Mutex::new(Some(crate::vault::Vault {
+        descriptor: crate::vault::VaultDescriptor { id: "fixture".into(), name: "Synthetic".into(), schema_version: 1, created_at: "fixture".into() },
+        directory: runtime.files.clone(),
+    })));
+    state
+}
+
+#[tokio::test]
+async fn read_only_auto_lock_poll_does_not_cancel_or_wait_for_content_sync() {
+    let device = Device::new(1).await;
+    let worker = device.worker().await;
+    let runtime = worker.content.as_ref().unwrap();
+    let state = status_state(runtime);
+    let lease = runtime.lease().await.unwrap();
+    let checking = crate::commands::session::check_auto_lock_service(&state, crate::vault::VaultContext { vault_id: "fixture".into(), token: Some("fixture-session".into()) });
+    tokio::pin!(checking);
+    let status = tokio::select! {
+        biased;
+        result = &mut checking => Some(result.unwrap()),
+        _ = std::future::ready(()) => None,
+    };
+    assert!(runtime.check().await.is_ok(), "a read-only status poll cancels an authenticated content exchange");
+    assert_eq!(status.expect("status must not wait for a long content exchange")["locked"], false);
+    drop(lease);
+}
+
+#[tokio::test]
+async fn auto_lock_rechecks_fresh_activity_after_requesting_exclusive_access() {
+    let device = Device::new(1).await;
+    let worker = device.worker().await;
+    let runtime = worker.content.as_ref().unwrap();
+    let state = status_state(runtime);
+    let exchange = runtime.lease().await.unwrap();
+    *runtime.lock_minutes.lock().await = 1;
+    *runtime.activity.lock().await = std::time::Instant::now() - std::time::Duration::from_secs(61);
+    let checking = crate::commands::session::check_auto_lock_service(&state, crate::vault::VaultContext { vault_id: "fixture".into(), token: Some("fixture-session".into()) });
+    tokio::pin!(checking);
+    tokio::select! { biased; _ = &mut checking => panic!("expiry must wait for readers"), _ = std::future::ready(()) => {} }
+    assert!(runtime.check().await.is_err());
+    // An already in-flight activity notification wins before revocation.
+    *runtime.activity.lock().await = std::time::Instant::now();
+    drop(exchange);
+    let status = tokio::time::timeout(std::time::Duration::from_secs(2), checking).await.unwrap().unwrap();
+    assert_eq!(status["locked"], false);
+    assert!(runtime.token.lock().await.is_some());
+}
 async fn tls_roundtrip(
     a: &crate::transfer::registry_sync::RegistrySync,
     b: &crate::transfer::registry_sync::RegistrySync,
@@ -401,15 +458,32 @@ async fn tls_roundtrip(
         method: "Direct".into(),
         verified: false,
     };
-    let (left, right) = tokio::join!(
+    // Real UI status polling runs concurrently with every authenticated TLS
+    // exchange, including the long pagination and attachment cases.
+    let status_states: Vec<_> = [a, b].into_iter().filter_map(|w| w.content.as_ref()).map(status_state).collect();
+    let completed = std::sync::atomic::AtomicUsize::new(0);
+    let (left, right, ()) = tokio::join!(
         async {
-            a.guarded_exchange(listener.accept().await.unwrap(), true)
-                .await
+            let result = a.guarded_exchange(listener.accept().await.unwrap(), true).await;
+            completed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            result
         },
         async {
-            b.guarded_exchange(connect_to_peer(&peer).await.unwrap(), false)
-                .await
-        }
+            let result = b.guarded_exchange(connect_to_peer(&peer).await.unwrap(), false).await;
+            completed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            result
+        },
+        async {
+            while completed.load(std::sync::atomic::Ordering::SeqCst) != 2 {
+                for state in &status_states {
+                    let status = crate::commands::session::check_auto_lock_service(state, crate::vault::VaultContext { vault_id: "fixture".into(), token: Some("fixture-session".into()) }).await.unwrap();
+                    assert_eq!(status["locked"], false);
+                    #[cfg(desktop)]
+                    assert_eq!(crate::autofill::supervisor_tick_for_test(state).await, (None, false));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        },
     );
     assert!(
         left.is_ok() && right.is_ok(),

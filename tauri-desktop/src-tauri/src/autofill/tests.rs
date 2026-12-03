@@ -21,6 +21,62 @@ fn channel() -> (snow::TransportState, snow::TransportState) {
 const PASSWORD: &str = "synthetic master password 2379";
 
 #[tokio::test]
+async fn idle_native_supervisor_does_not_queue_a_vault_transition() {
+    let f = fixture().await;
+    let state = f.app.state::<AppState>();
+    let _exchange = state.auth_lifecycle.read().await;
+    let tick = super::ipc::supervisor_tick(&state);
+    tokio::pin!(tick);
+    let result = tokio::select! {
+        biased;
+        result = &mut tick => Some(result),
+        _ = std::future::ready(()) => None,
+    };
+    assert!(state.auth_lifecycle.try_read().is_ok(), "idle one-second supervisor queues a writer and cancels content sync");
+    assert_eq!(result, Some((None, false)));
+}
+
+#[tokio::test]
+async fn native_supervisor_expires_browser_capability_without_cancelling_vault_readers() {
+    let f = fixture().await;
+    let state = f.app.state::<AppState>();
+    let window = {
+        let mut pending = state.autofill.pending.lock().await;
+        let p = pending.as_mut().unwrap();
+        p.expires = Instant::now() - Duration::from_secs(1);
+        p.window.clone()
+    };
+    let _exchange = state.auth_lifecycle.read().await;
+    let result = tokio::time::timeout(Duration::from_secs(2), super::ipc::supervisor_tick(&state)).await.unwrap();
+    assert_eq!(result, (Some(window), false));
+    assert!(state.autofill.pending.lock().await.is_none());
+    assert!(state.auth_lifecycle.try_read().is_ok());
+    assert!(state.vault_session.lock().await.is_none());
+    assert!(!state.autofill.busy.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn native_supervisor_still_revokes_a_genuinely_expired_vault_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = crate::vault::tests::state();
+    crate::vault::initialize(&state, dir.path()).await.unwrap();
+    crate::vault::create(&state, crate::vault::CreateVaultRequest {
+        name: "Supervisor fixture".into(), username: "synthetic".into(), email: "supervisor@example.test".into(), password: PASSWORD.into(),
+    }).await.unwrap();
+    *state.auto_lock_minutes.lock().await = 1;
+    *state.last_activity.lock().await = Instant::now() - Duration::from_secs(61);
+    let exchange = state.auth_lifecycle.read().await;
+    let tick = super::ipc::supervisor_tick(&state);
+    tokio::pin!(tick);
+    tokio::select! { biased; _ = &mut tick => panic!("revocation must wait for existing readers"), _ = std::future::ready(()) => {} }
+    assert!(state.auth_lifecycle.try_read().is_err(), "a real expiration must request revocation");
+    drop(exchange);
+    assert!(tokio::time::timeout(Duration::from_secs(5), tick).await.unwrap().1);
+    assert!(state.vault_session.lock().await.is_none());
+    assert!(state.session_token.lock().await.is_none());
+}
+
+#[tokio::test]
 async fn card_fill_uses_bound_selected_fields_and_never_releases_a_copied_pan() {
     for (tamper, changed) in [(false, None), (true, None)].into_iter().chain(
         crate::card_store::FIELDS

@@ -109,13 +109,52 @@ pub(crate) async fn check_auto_lock_service(
     state: &AppState,
     context: crate::vault::VaultContext,
 ) -> Result<serde_json::Value, String> {
-    let _lifecycle = state.auth_lifecycle.write().await;
-    let authenticated = state.session_token.lock().await.is_some();
-    crate::vault::check_context(&state, &context, authenticated).await?;
+    auto_lock_status(state, Some(&context)).await
+}
+
+/// Trusted native supervisor; the public command still validates its context.
+pub(crate) async fn expire_inactive_session(state: &AppState) -> bool {
+    auto_lock_status(state, None).await.is_ok_and(|status| {
+        status["locked"] == true && status["reason"] == "inactivity"
+    })
+}
+
+async fn auto_lock_status(
+    state: &AppState,
+    context: Option<&crate::vault::VaultContext>,
+) -> Result<serde_json::Value, String> {
+    // A routine status check is not a vault transition. Queuing a writer here
+    // cancels in-flight sync/transfer readers through their lock watchdogs.
+    let lifecycle = state.auth_lifecycle.read().await;
+    let (status, expired) = auto_lock_probe(state, context).await?;
+    if expired.is_none() { return Ok(status); }
+    drop(lifecycle);
+
+    // Only a real deadline requests exclusive access. A prior in-flight
+    // activity update or a vault/session change can win the race: recheck.
+    let _exclusive = state.auth_lifecycle.write().await;
+    let (status, expired) = auto_lock_probe(state, context).await?;
+    if let Some(user_id) = expired {
+        lock_session(state).await;
+        if let Some(db) = state.db.lock().await.as_ref() {
+            let _ = db.log_action(user_id, "AUTO_LOCK", "session", None).await;
+        }
+    }
+    Ok(status)
+}
+
+async fn auto_lock_probe(
+    state: &AppState,
+    context: Option<&crate::vault::VaultContext>,
+) -> Result<(serde_json::Value, Option<i64>), String> {
+    if let Some(context) = context {
+        let authenticated = state.session_token.lock().await.is_some();
+        crate::vault::check_context(state, context, authenticated).await?;
+    }
     let user = state.current_user_id.lock().await;
 
     let Some(user_id) = *user else {
-        return Ok(serde_json::json!({ "locked": true, "reason": "not_authenticated" }));
+        return Ok((serde_json::json!({ "locked": true, "reason": "not_authenticated" }), None));
     };
 
     let last_activity = *state.last_activity.lock().await;
@@ -123,36 +162,23 @@ pub(crate) async fn check_auto_lock_service(
 
     // 0 = désactivé
     if timeout_minutes == 0 {
-        return Ok(serde_json::json!({ "locked": false, "reason": "disabled" }));
+        return Ok((serde_json::json!({ "locked": false, "reason": "disabled" }), None));
     }
 
     let elapsed = last_activity.elapsed();
     let timeout = std::time::Duration::from_secs(timeout_minutes.saturating_mul(60));
 
     if elapsed >= timeout {
-        debug_log!(
-            "🔒 Auto-lock déclenché : {} minutes d'inactivité",
-            elapsed.as_secs() / 60
-        );
-
-        drop(user);
-        lock_session(&state).await;
-
-        // Log l'événement
-        if let Some(db) = state.db.lock().await.as_ref() {
-            let _ = db.log_action(user_id, "AUTO_LOCK", "session", None).await;
-        }
-
-        Ok(serde_json::json!({
+        Ok((serde_json::json!({
             "locked": true,
             "reason": "inactivity",
             "elapsed_minutes": elapsed.as_secs() / 60
-        }))
+        }), Some(user_id)))
     } else {
         let remaining = timeout.saturating_sub(elapsed);
-        Ok(serde_json::json!({
+        Ok((serde_json::json!({
             "locked": false,
             "remaining_seconds": remaining.as_secs()
-        }))
+        }), None))
     }
 }
