@@ -95,7 +95,8 @@ impl DiscoveryService {
     }
 
     pub(crate) fn notify_sync(&self) {
-        self.sync_wake.notify_waiters();
+        // There is one scheduler. Retain a permit if it is currently scanning.
+        self.sync_wake.notify_one();
     }
 
     /// V-08: Met à jour les empreintes de confiance et le fingerprint de cet appareil.
@@ -720,6 +721,14 @@ pub(crate) fn parse_lan_beacon(msg: &str) -> Option<(String, u16, String, u16)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn manual_sync_wake_survives_a_busy_scheduler() {
+        let discovery = DiscoveryService::new("fixture", Arc::new(Mutex::new(false)));
+        discovery.notify_sync();
+        tokio::time::timeout(Duration::from_millis(30), discovery.sync_wake().notified())
+            .await.expect("manual sync request was lost before the scheduler waited");
+    }
 
     #[test]
     fn lan_beacon_parser_extracts_fingerprint_and_sync_port_without_corruption() {

@@ -193,6 +193,8 @@ pub(crate) async fn unlock(state: &AppState, context: &crate::vault::VaultContex
 
     let email = read_account_email(db, user.id, &user.email, &encryption_key).await?;
 
+    crate::file_catalog::repair_on_launch(state, db, &encryption_key, user.id).await?;
+
     store_session_key(&state, user.id, &encryption_key).await?;
     *state.last_activity.lock().await = std::time::Instant::now();
 

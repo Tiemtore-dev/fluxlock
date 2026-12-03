@@ -395,6 +395,7 @@ pub(crate) async fn mount(state: &AppState, vault: Vault) -> Result<(), String> 
         }
     }
     let directory = vault.directory.clone();
+    let sync_activity = state.sync_activity.clone();
     let (transfer_manager, log_manager) = tokio::task::spawn_blocking(move || {
         let peer_name = hostname::get()
             .ok()
@@ -403,6 +404,7 @@ pub(crate) async fn mount(state: &AppState, vault: Vault) -> Result<(), String> 
         // An unavailable optional subsystem must not prevent password access.
         // Failed managers stay absent; no transfer/log operation can use a fallback vault.
         let transfer = crate::transfer::commands::TransferManager::new(&directory, &peer_name)
+            .map(|mut manager| { manager.sync_activity = sync_activity; manager })
             .map_err(|error| debug_log!("Transferts indisponibles pour ce coffre : {error}"))
             .ok();
         let logs = crate::signed_log::SignedLogManager::init(&directory)

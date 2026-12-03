@@ -191,6 +191,7 @@ async fn finish_biometric_login(
     key: SecureKey,
 ) -> Result<LoginResponse, String> {
     let email = validate_enrolled_key(&user, enrolled_id, &key)?;
+    crate::file_catalog::repair_on_launch(state, db, &key, user.id).await?;
     crate::store_session_key(state, user.id, &key).await?;
     *state.last_activity.lock().await = std::time::Instant::now();
     let token = generate_session_token();

@@ -87,6 +87,7 @@ pub struct TransferManager {
     /// Only one local offer can own the advertised endpoint.
     active_offer: Arc<Mutex<Option<(String, tokio::task::JoinHandle<()>)>>>,
     registry_sync_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(crate) sync_activity: crate::sync_activity::Tracker,
     /// Active transport connections keyed by transfer_id
     pub active_connections: Arc<Mutex<HashMap<String, TransportConnection>>>,
     /// Active secure sessions keyed by transfer_id (post-handshake)
@@ -113,6 +114,7 @@ impl TransferManager {
             active_transfers: Arc::new(Mutex::new(HashMap::new())),
             active_offer: Arc::new(Mutex::new(None)),
             registry_sync_task: Mutex::new(None),
+            sync_activity: Default::default(),
             active_connections: Arc::new(Mutex::new(HashMap::new())),
             active_sessions: Arc::new(Mutex::new(HashMap::new())),
             transfer_roles: Arc::new(Mutex::new(HashMap::new())),
@@ -137,7 +139,7 @@ impl TransferManager {
             session_token: state.session_token.clone(),
             isolation: state.isolation_mode.clone(),
             token,
-            content: Some(super::content_sync::Runtime::new(state).await?),
+            content: Some(super::content_sync::Runtime::new(state, self.sync_activity.clone()).await?),
         };
         *task = Some(tokio::spawn(worker.run(listener, self.discovery.clone())));
         Ok(())
@@ -149,6 +151,7 @@ impl TransferManager {
             let _ = task.await;
         }
         self.discovery.advertise_registry_sync(0).await;
+        self.sync_activity.reset();
     }
 
     pub(crate) async fn stop_offers(&self) {

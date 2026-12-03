@@ -31,7 +31,7 @@ export type DocumentResult = {
 export function documentAction(
   origin: string,
   operation: DocumentOperation,
-  payload?: DocumentPayload,
+  payload?: DocumentPayload | null,
   token?: string,
   submitted?: HTMLFormElement,
 ): DocumentResult {

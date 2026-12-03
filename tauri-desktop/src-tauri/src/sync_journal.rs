@@ -494,15 +494,23 @@ pub(crate) async fn prepare_page(
             };
             if row.entity_type == "secure_files" && row.op_kind != "TOMBSTONE" {
                 let root = files.to_owned();
-                let raw = raw.clone();
+                let source = raw.clone();
                 let hash_key = key.use_key(|k| Ok::<_, String>(SecureKey::from_slice(k)))?;
                 let cancellation = crate::sync_blobs::CancelWork::new();
                 let cancelled = cancellation.0.clone();
                 let (hash, size) = tokio::task::spawn_blocking(move || {
-                    crate::sync_blobs::native_hash(&raw, &hash_key, &root, cancelled)
+                    crate::sync_blobs::native_hash(&source, &hash_key, &root, cancelled)
                 })
                 .await
-                .map_err(|_| err())??;
+                .map_err(|_| err())?
+                .map_err(|error| format!("Préparation du document (version locale {}) : {error}", row.id))?;
+                if raw["file_size"].as_u64() != Some(size) {
+                    // Keep the original snapshot/record and make recovery visible.
+                    // A single-version warning is inspectable, not auto-resolvable.
+                    sqlx::query("UPDATE sync_entities SET conflict_reason=coalesce(conflict_reason,?) WHERE entity_uuid=? AND user_id=? AND EXISTS(SELECT 1 FROM secure_files f WHERE f.id=sync_entities.local_id AND f.user_id=sync_entities.user_id AND substr(f.filename,1,6)<>'file3:')")
+                        .bind("Document ancien : taille historique incohérente. La synchronisation conserve les octets déchiffrés authentifiés et utilise leur taille mesurée. Vérifiez ce document ; le fichier local et son historique sont conservés.")
+                        .bind(&row.entity_uuid).bind(user).execute(&db.pool).await.map_err(sql)?;
+                }
                 // Retain a bounded, encrypted stream before publishing a local file version.
                 // Resolutions and subsequent forwarding never depend on an obsolete native row.
                 let have: i64 = sqlx::query_scalar(

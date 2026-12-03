@@ -81,6 +81,7 @@ pub(crate) fn native_hash(
 ) -> Result<(String, u64), String> {
     struct Sink {
         hash: Sha256,
+        legacy_hash: secure_vault_crypto::blake3::Hasher,
         size: u64,
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
@@ -90,6 +91,7 @@ pub(crate) fn native_hash(
                 return Err(io::Error::other("Sync cancelled"));
             }
             self.hash.update(b);
+            self.legacy_hash.update(b);
             self.size = self
                 .size
                 .checked_add(b.len() as u64)
@@ -104,12 +106,27 @@ pub(crate) fn native_hash(
     let path = source_path(root, raw)?;
     let mut sink = Sink {
         hash: Sha256::new(),
+        legacy_hash: secure_vault_crypto::blake3::Hasher::new(),
         size: 0,
         cancelled,
     };
     crate::file_catalog::decrypt_into(&file, &path, key, &mut sink)?;
-    if i64::try_from(sink.size).ok() != Some(file.file_size) {
-        return Err(err());
+    if file
+        .integrity_hash
+        .as_ref()
+        .is_some_and(|expected| expected != &hex::encode(sink.legacy_hash.finalize().as_bytes()))
+    {
+        return Err("Synchronisation : empreinte historique du document incohérente".into());
+    }
+    // Old catalog sizes were not authenticated. Replicate exactly the bytes
+    // authenticated above, rather than treating that size as a protocol version
+    // failure. Bound file3 metadata still requires an exact size match.
+    if i64::try_from(sink.size).ok() != Some(file.file_size)
+        && crate::file_catalog::read_metadata(&file, key)?
+            .ciphertext_sha256
+            .is_some()
+    {
+        return Err("Synchronisation : taille du document lié incohérente".into());
     }
     Ok((hex::encode(sink.hash.finalize()), sink.size))
 }

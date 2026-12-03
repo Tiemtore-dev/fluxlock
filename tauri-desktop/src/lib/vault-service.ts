@@ -909,6 +909,19 @@ export interface ContentSyncStatus {
   conflicts: number
   receiving: number
 }
+export interface SyncActivity {
+  running: boolean
+  phase: 'idle' | 'searching' | 'authenticating' | 'preparing' | 'sending' | 'receiving' | 'applying'
+  sent: number
+  received: number
+  applied: number
+  bytes_sent: number
+  bytes_received: number
+  elapsed_secs: number
+  unchanged_secs: number
+  error: string | null
+  recent_success: boolean
+}
 export interface ContentConflict {
   object: string
   table: string
@@ -916,6 +929,7 @@ export interface ContentConflict {
   versions: { id: string; deleted: boolean; signer: string; created_at: string; current: boolean }[]
 }
 export const contentSync = {
+  activity: () => invoke<SyncActivity>('content_sync_activity'),
   status: () => invoke<ContentSyncStatus>('content_sync_status'),
   configurePeer: (peer: string, enabled: boolean, group?: string) =>
     invoke<void>('configure_content_peer', { peer, enabled, group: group || null }),

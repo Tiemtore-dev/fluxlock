@@ -3,6 +3,8 @@
 use super::model::Reply;
 use serde_json::Value;
 use std::io::{self, Write};
+use unicode_width::UnicodeWidthStr;
+use zeroize::Zeroizing;
 
 // Untrusted vault names, fields and errors must never emit terminal commands,
 // forged lines or invisible direction changes. No heap copy of secret strings.
@@ -35,6 +37,7 @@ fn label(key: &str) -> &str {
         "username" | "user_name" => "Utilisateur",
         "email" => "E-mail",
         "url" => "Adresse",
+        "category" => "Catégorie",
         "password" => "Mot de passe",
         "body" => "Contenu",
         "notes" => "Notes",
@@ -117,6 +120,102 @@ fn scalar(out: &mut impl Write, value: &Value) -> io::Result<()> {
     }
 }
 
+// Only flat record lists become tables. Detailed/nested records keep their
+// existing layout, and the authorized Reply remains the only data source.
+fn table<W: Write>(out: &mut W, items: &[Value], depth: usize) -> io::Result<bool> {
+    if items.is_empty()
+        || !items.iter().all(|item| {
+            item.as_object().is_some_and(|fields| {
+                !fields.is_empty() && fields.values().all(|v| !v.is_object() && !v.is_array())
+            })
+        })
+    {
+        return Ok(false);
+    }
+    let priority = [
+        "id", "title", "name", "key_name", "username", "category", "url",
+    ];
+    let keys: std::collections::BTreeSet<&str> = items
+        .iter()
+        .flat_map(|item| item.as_object().unwrap().keys().map(String::as_str))
+        .collect();
+    let keys: Vec<&str> = priority
+        .iter()
+        .copied()
+        .filter(|key| keys.contains(key))
+        .chain(keys.iter().copied().filter(|key| !priority.contains(key)))
+        .collect();
+    let cell = |value: &Value| -> io::Result<Zeroizing<String>> {
+        let mut bytes = Zeroizing::new(Vec::new());
+        scalar(&mut *bytes, value)?;
+        Ok(Zeroizing::new(
+            String::from_utf8(std::mem::take(&mut *bytes))
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+        ))
+    };
+    let mut headers = Zeroizing::new(Vec::new());
+    for key in &keys {
+        let mut bytes = Vec::new();
+        text(&mut bytes, label(key))?;
+        headers.push(
+            String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+        );
+    }
+    let mut widths: Vec<usize> = headers.iter().map(|s| s.width().min(48)).collect();
+    for item in items {
+        for (index, key) in keys.iter().enumerate() {
+            widths[index] = widths[index].max(cell(&item[key])?.width().min(48));
+        }
+    }
+    let print_row = |out: &mut W, cells: &[String]| -> io::Result<()> {
+        indent(out, depth)?;
+        out.write_all(b"|")?;
+        for (value, width) in cells.iter().zip(&widths) {
+            out.write_all(b" ")?;
+            let mut end = value.len();
+            if value.width() > *width || value.len() > 512 {
+                end = 0;
+                // Also bound invisible combining marks and prefix width work.
+                for (start, ch) in value.char_indices().take(256) {
+                    let next = start + ch.len_utf8();
+                    if next > 512 || value[..next].width() + 1 > *width {
+                        break;
+                    }
+                    end = next;
+                }
+            }
+            out.write_all(value[..end].as_bytes())?;
+            let clipped = end < value.len();
+            if clipped {
+                out.write_all("…".as_bytes())?;
+            }
+            for _ in value[..end].width() + usize::from(clipped)..*width {
+                out.write_all(b" ")?;
+            }
+            out.write_all(b" |")?;
+        }
+        out.write_all(b"\n")
+    };
+    print_row(out, &headers)?;
+    indent(out, depth)?;
+    out.write_all(b"+")?;
+    for width in &widths {
+        for _ in 0..width + 2 {
+            out.write_all(b"-")?;
+        }
+        out.write_all(b"+")?;
+    }
+    out.write_all(b"\n")?;
+    for item in items {
+        let mut cells = Zeroizing::new(Vec::new());
+        for key in &keys {
+            cells.push(std::mem::take(&mut *cell(&item[key])?));
+        }
+        print_row(out, &cells)?;
+    }
+    Ok(true)
+}
+
 fn value(out: &mut impl Write, data: &Value, depth: usize) -> io::Result<()> {
     match data {
         Value::Object(fields) if !fields.is_empty() => {
@@ -156,6 +255,9 @@ fn value(out: &mut impl Write, data: &Value, depth: usize) -> io::Result<()> {
             Ok(())
         }
         Value::Array(items) if !items.is_empty() => {
+            if table(out, items, depth)? {
+                return Ok(());
+            }
             for (index, item) in items.iter().enumerate() {
                 indent(out, depth)?;
                 if item.is_object() || item.is_array() {
@@ -198,6 +300,70 @@ pub(super) fn human(out: &mut impl Write, reply: &Reply) -> io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn flat_lists_are_tables_with_french_columns_and_a_total() {
+        let reply = Reply::result(Ok(json!({"items":[
+            {"id":2,"title":"Test","category":null,"url":null,"username":null},
+            {"id":8,"title":"Exemple","category":"Email","url":"https://example.test/","username":"synthetic@example.test"}
+        ],"total":179})));
+        let mut out = Vec::new();
+        human(&mut out, &reply).unwrap();
+        let rendered = String::from_utf8(out).unwrap();
+        assert!(rendered.contains("| Identifiant |"), "{rendered}");
+        assert!(rendered.contains("Catégorie"));
+        assert!(rendered
+            .lines()
+            .any(|l| l.contains("| 2 ") && l.contains("Test") && l.contains('—')));
+        assert!(rendered
+            .lines()
+            .any(|l| l.contains("| 8 ") && l.contains("synthetic@example.test")));
+        assert!(rendered.contains("Total : 179"));
+        assert!(!rendered.contains("[1]"));
+    }
+
+    #[test]
+    fn tables_keep_later_columns_and_do_not_emit_terminal_commands() {
+        let reply = Reply::result(Ok(json!([
+            {"id":1,"title":"📥 Transfert"},
+            {"id":2,"title":"漢字","username":"e\u{301}xemple","category":"\u{1b}]52;c;bad\u{7}\nforged"},
+            {"id":3,"title":"x".repeat(1000)}
+        ])));
+        let original = reply.encode().unwrap();
+        let mut out = Vec::new();
+        human(&mut out, &reply).unwrap();
+        let rendered = String::from_utf8(out).unwrap();
+        assert!(rendered.contains("Utilisateur") && rendered.contains("e\u{301}xemple"));
+        assert!(rendered.contains('…'));
+        assert!(!rendered.contains(['\u{1b}', '\u{7}']));
+        assert!(rendered.lines().filter(|l| l.starts_with('|')).count() >= 4);
+        let widths: Vec<_> = rendered.lines().map(UnicodeWidthStr::width).collect();
+        assert!(widths.iter().all(|w| *w == widths[0]), "{rendered}");
+        assert_eq!(*original, *reply.encode().unwrap());
+    }
+
+    #[test]
+    fn table_cells_bound_invisible_combining_input_and_report_broken_pipes() {
+        let reply = Reply::result(Ok(json!([{"title":"\u{301}".repeat(60_000)}])));
+        let mut out = Vec::new();
+        human(&mut out, &reply).unwrap();
+        assert!(
+            out.len() < 2048,
+            "combining input expanded to {} bytes",
+            out.len()
+        );
+        assert!(String::from_utf8(out).unwrap().contains('…'));
+        struct Broken;
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(human(&mut Broken, &reply).is_err());
+    }
 
     #[test]
     fn human_renders_records_lists_empty_values_and_success_without_json_envelope() {

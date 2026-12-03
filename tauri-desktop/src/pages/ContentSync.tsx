@@ -3,18 +3,22 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Input } from '../design-system/atoms'
 import { useRevealedSecrets } from '../hooks/useRevealedSecrets'
 import { contentSync, transfer, type ContentConflict } from '../lib/vault-service'
+import { useSyncActivity } from '../hooks/useSyncActivity'
+import { syncDetail } from '../components/SyncIndicator'
 
 export function ContentSync({ active, disabled }: { active: boolean; disabled: boolean }) {
   const client = useQueryClient()
   const [group, setGroup] = useState('')
   const [after, setAfter] = useState<string>()
+  const activity = useSyncActivity()
+  const running = !activity.isError && !!activity.data?.running
   const status = useQuery({ queryKey: ['content-sync'], queryFn: contentSync.status, enabled: active, refetchInterval: active ? 5000 : false })
   const devices = useQuery({ queryKey: ['sync-settings'], queryFn: transfer.getSyncSettings, enabled: active })
   const conflicts = useQuery({ queryKey: ['content-conflicts', after], queryFn: () => contentSync.conflicts(after), enabled: active && !!status.data?.conflicts, refetchInterval: 5000 })
   const visibility = useQuery({ queryKey: ['transferVisibility'], queryFn: transfer.getVisibility, enabled: active })
   const refresh = () => { void client.invalidateQueries({ queryKey: ['content-sync'] }); void client.invalidateQueries({ queryKey: ['content-conflicts'] }) }
   const configure = useMutation({ mutationFn: ({ peer, enabled }: { peer: string; enabled: boolean }) => contentSync.configurePeer(peer, enabled, enabled ? group.trim() : undefined), onSuccess: () => { setGroup(''); refresh(); void client.invalidateQueries({ queryKey: ['transferVisibility'] }); void client.invalidateQueries({ queryKey: ['sync-settings'] }) } })
-  const syncNow = useMutation({ mutationFn: contentSync.trigger, onSuccess: () => { refresh(); void visibility.refetch() } })
+  const syncNow = useMutation({ mutationFn: contentSync.trigger, onSuccess: () => { refresh(); void activity.refetch(); void visibility.refetch() } })
   const visibilityAction = useMutation({ mutationFn: transfer.setVisibility, onSuccess: () => { void visibility.refetch() } })
   return <section className="workspace-panel workspace-stack" aria-labelledby="content-sync-title">
     <h2 id="content-sync-title">Synchronisation du coffre</h2>
@@ -23,16 +27,17 @@ export function ContentSync({ active, disabled }: { active: boolean; disabled: b
       <p>Groupe de ce coffre : <code style={{ overflowWrap: 'anywhere' }}>{status.data.space}</code></p>
       <Input label="Groupe de votre autre appareil (pour rejoindre son coffre avant la première synchronisation)" value={group} onChange={e => setGroup(e.target.value)} autoComplete="off" spellCheck={false} disabled={disabled || configure.isPending} />
       <p className="workspace-label">{status.data.versions} versions conservées · {status.data.pending} en attente d’application · {status.data.receiving} réceptions incomplètes · {status.data.conflicts} objets à examiner</p>
-      <div className="workspace-actions"><Button disabled={disabled || status.data.peers.length === 0} loading={syncNow.isPending} onClick={() => syncNow.mutate()}>Synchroniser maintenant</Button><Button variant="secondary" disabled={disabled || !visibility.isSuccess} loading={visibilityAction.isPending} onClick={() => visibilityAction.mutate(!visibility.data)}>{visibility.data ? 'Suspendre les échanges réseau' : 'Activer les échanges réseau'}</Button></div>
+      <div className="workspace-actions"><Button disabled={disabled || running || status.data.peers.length === 0} loading={syncNow.isPending} onClick={() => syncNow.mutate()}>{running ? 'Synchronisation en cours' : 'Synchroniser maintenant'}</Button><Button variant="secondary" disabled={disabled || !visibility.isSuccess} loading={visibilityAction.isPending} onClick={() => visibilityAction.mutate(!visibility.data)}>{visibility.data ? 'Suspendre les échanges réseau' : 'Activer les échanges réseau'}</Button></div>
+      {activity.data && (running || activity.data.error || activity.data.recent_success) && <p role="status" className={activity.data.error ? 'workspace-error' : 'workspace-label'}>{syncDetail(activity.data)}</p>}
       {!devices.data?.devices.length && <p>Appairez d’abord votre autre appareil ci-dessous.</p>}
       <ul className="workspace-list">{devices.data?.devices.map(device => {
         const peer = status.data.peers.find(p => p.key === device.verifying_key)
         return <li className="workspace-row" key={device.verifying_key}>
-          <div className="workspace-row-copy"><strong>{device.name}</strong><span>{peer ? (peer.last_success ? `Dernier échange de contenu : ${new Date(peer.last_success).toLocaleString('fr-FR')}` : 'Autorisé ; en attente du premier échange') : 'Contenu non autorisé'}</span>{peer && <span>Sur cet appareil : {peer.remote_pending} versions en attente · {peer.remote_conflicts} conflits</span>}{peer?.last_error && <span role="alert" className="workspace-error">{peer.last_error}</span>}</div>
+          <div className="workspace-row-copy"><strong>{device.name}</strong><span>{peer ? (peer.last_success ? `Dernier échange de contenu : ${new Date(peer.last_success).toLocaleString('fr-FR')}` : 'Autorisé ; en attente du premier échange') : 'Contenu non autorisé'}</span>{peer && <span>Sur cet appareil : {peer.remote_pending} versions en attente · {peer.remote_conflicts} conflits</span>}{peer?.last_error && !running && !activity.data?.error && !activity.data?.recent_success && <span role="alert" className="workspace-error">{peer.last_error}</span>}</div>
           <Button variant="secondary" disabled={disabled || configure.isPending} onClick={() => configure.mutate({ peer: device.verifying_key, enabled: !peer })}>{peer ? 'Désactiver le contenu' : 'Autoriser le contenu'}</Button>
         </li>
       })}</ul>
-      {(configure.error || syncNow.error || visibilityAction.error) && <p role="alert" className="workspace-error">{String(configure.error || syncNow.error || visibilityAction.error)}</p>}
+      {(configure.error || (!running && syncNow.error) || visibilityAction.error) && <p role="alert" className="workspace-error">{String(configure.error || (!running && syncNow.error) || visibilityAction.error)}</p>}
       {status.data.conflicts > 0 && <div className="workspace-stack"><h3>Versions à examiner</h3>
         <p>Les modifications concurrentes sont conservées. Examinez-les avant de choisir la version qui sera appliquée aux appareils. Les versions antérieures restent dans l’historique chiffré.</p>
         {conflicts.error && <p role="alert">{String(conflicts.error)}</p>}

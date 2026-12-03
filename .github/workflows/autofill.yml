@@ -47,6 +47,7 @@ jobs:
           node tests/browser.mjs
           node tests/extension.mjs
           node tests/popup-native.mjs
+          node tests/fill-browser.mjs
       - run: cargo test --locked --manifest-path native-host/Cargo.toml
       - run: cargo build --locked --release --manifest-path native-host/Cargo.toml
       - uses: actions/upload-artifact@v4

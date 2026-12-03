@@ -72,6 +72,20 @@ pub(crate) async fn content_sync_status_service(
         receiving,
     })
 }
+
+#[tauri::command]
+pub async fn content_sync_activity(
+    state: State<'_, AppState>, context: VaultContext,
+) -> Result<crate::sync_activity::Snapshot, String> {
+    content_sync_activity_service(state.inner(), context).await
+}
+
+pub(crate) async fn content_sync_activity_service(
+    state: &AppState, context: VaultContext,
+) -> Result<crate::sync_activity::Snapshot, String> {
+    let _guard = crate::vault::access(&state, &context).await?;
+    Ok(state.sync_activity.snapshot())
+}
 #[tauri::command]
 pub async fn configure_content_peer(
     peer: String,
@@ -222,6 +236,7 @@ pub(crate) async fn trigger_content_sync_service(
     tm.discovery.start_mdns_discovery().await?;
     tm.start_registry_sync(state).await?;
     *tm.visible.lock().await = true;
+    tm.sync_activity.request();
     tm.discovery.notify_sync();
     Ok(())
 }
@@ -420,6 +435,17 @@ mod tests {
             email: "fixture@example.test".into(), password: "synthetic sync resume master".into(),
         }).await.unwrap();
         let context = VaultContext { vault_id: created.vault.id, token: created.auth.token };
+        {
+            let _database = state.db.lock().await;
+            let _manager = state.transfer_manager.lock().await;
+            // Progress must remain readable while work owns either mutex.
+            let live = state.sync_activity.begin();
+            let snapshot = tokio::time::timeout(std::time::Duration::from_secs(1), content_sync_activity_service(&state, context.clone())).await.unwrap().unwrap();
+            assert!(snapshot.running);
+            let wrong = VaultContext { vault_id: context.vault_id.clone(), token: Some("wrong token".into()) };
+            assert!(content_sync_activity_service(&state, wrong).await.is_err());
+            live.complete(&Ok(true));
+        }
         *state.isolation_mode.lock().await = false;
         resume_sync_after_unlock(&state).await;
         assert!(!*state.transfer_manager.lock().await.as_ref().unwrap().visible.lock().await);

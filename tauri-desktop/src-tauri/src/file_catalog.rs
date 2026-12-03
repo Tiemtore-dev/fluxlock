@@ -13,6 +13,122 @@ use std::{
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 const PREFIX: &str = "file3:";
+
+pub(crate) async fn repair_legacy_documents(
+    db: &Database,
+    key: &SecureKey,
+    user: i64,
+    files: &Path,
+) -> Result<usize, String> {
+    let mut tx = db.pool.begin().await.map_err(|_| invalid())?;
+    let mut after = 0;
+    let mut total = 0;
+    loop {
+        let rows: Vec<SecureFile> = sqlx::query_as("SELECT * FROM secure_files WHERE user_id=? AND id>? AND filename<>'' AND substr(filename,1,6)<>'file3:' ORDER BY id LIMIT 16")
+            .bind(user).bind(after).fetch_all(&mut *tx).await.map_err(|_| invalid())?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            after = row.id;
+            let old = row.clone();
+            let root = files.to_owned();
+            let key = key.use_key(|k| Ok::<_, String>(SecureKey::from_slice(k)))?;
+            let repaired = tokio::task::spawn_blocking(move || {
+                struct Count {
+                    bytes: u64,
+                    hash: secure_vault_crypto::blake3::Hasher,
+                }
+                impl std::io::Write for Count {
+                    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                        self.bytes = self
+                            .bytes
+                            .checked_add(bytes.len() as u64)
+                            .ok_or_else(|| std::io::Error::other("Document trop volumineux"))?;
+                        self.hash.update(bytes);
+                        Ok(bytes.len())
+                    }
+                    fn flush(&mut self) -> std::io::Result<()> {
+                        Ok(())
+                    }
+                }
+                let raw = serde_json::to_value(&row).map_err(|_| invalid())?;
+                let path = crate::sync_blobs::source_path(&root, &raw)?;
+                let mut metadata = read_metadata(&row, &key)?;
+                let filename = Zeroizing::new(std::mem::take(&mut metadata.filename));
+                let mut sink = Count {
+                    bytes: 0,
+                    hash: secure_vault_crypto::blake3::Hasher::new(),
+                };
+                // One handle: the bound ciphertext digest covers precisely the
+                // authenticated bytes counted here. No plaintext file or rewrite.
+                let digest = decrypt_reader_bound(
+                    metadata,
+                    crate::backup_stream::open_source(&path)?,
+                    &key,
+                    &mut sink,
+                )?;
+                if row.integrity_hash.as_ref().is_some_and(|expected| {
+                    !hashes_equal(&hex::encode(sink.hash.finalize().as_bytes()), expected)
+                }) {
+                    return Err(invalid());
+                }
+                let mut repaired = row;
+                repaired.file_size = i64::try_from(sink.bytes).map_err(|_| invalid())?;
+                repaired.file_path = path
+                    .canonicalize()
+                    .map_err(|_| invalid())?
+                    .to_str()
+                    .ok_or_else(invalid)?
+                    .to_owned();
+                repaired.filename = seal(&repaired, &filename, digest, &key)?;
+                Ok::<_, String>(repaired)
+            })
+            .await
+            .map_err(|_| invalid())??;
+            let changed = sqlx::query("UPDATE secure_files SET filename=?,file_path=?,file_size=? WHERE id=? AND user_id=? AND filename=? AND file_path=? AND file_size=?")
+                .bind(&repaired.filename).bind(&repaired.file_path).bind(repaired.file_size)
+                .bind(old.id).bind(user).bind(&old.filename).bind(&old.file_path).bind(old.file_size)
+                .execute(&mut *tx).await.map_err(|_| invalid())?;
+            if changed.rows_affected() != 1 {
+                return Err(invalid());
+            }
+            sqlx::query("UPDATE sync_entities SET conflict_reason=NULL WHERE entity_type='secure_files' AND user_id=? AND local_id=? AND conflict_reason LIKE 'Document ancien : taille historique incohérente.%'")
+                .bind(user).bind(old.id).execute(&mut *tx).await.map_err(|_| invalid())?;
+            total += 1;
+        }
+    }
+    tx.commit().await.map_err(|_| invalid())?;
+    Ok(total)
+}
+
+/// Explicit maintenance launch only. Caller holds the authentication lifecycle
+/// write lock, after authenticating this vault and before publishing its session.
+pub(crate) async fn repair_on_launch(
+    state: &crate::AppState,
+    db: &Database,
+    key: &SecureKey,
+    user: i64,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.load(Ordering::Acquire)
+        || !std::env::args_os().any(|a| a == "--repair-legacy-documents-once")
+    {
+        return Ok(());
+    }
+    if crate::security_monitor::get_security_monitor()
+        .is_readonly()
+        .await
+    {
+        return Err("Migration ponctuelle des documents refusée : coffre en lecture seule".into());
+    }
+    let files = crate::commands::files::files_dir(state).await?;
+    let count = repair_legacy_documents(db, key, user, &files).await?;
+    DONE.store(true, Ordering::Release);
+    eprintln!("Migration ponctuelle des documents : {count} fiches mises à niveau ; fichiers chiffrés conservés.");
+    Ok(())
+}
 /// Cryptographic counter bound of SENC v2 (`u32::MAX` chunks of 64 KiB ≈ 256 TiB).
 pub const MAX_STREAM_PLAINTEXT_BYTES: u64 =
     (u32::MAX as u64) * (secure_vault_crypto::DEFAULT_STREAM_CHUNK_SIZE as u64);
@@ -224,14 +340,14 @@ pub fn decrypt_into(
 ) -> Result<(), String> {
     let metadata = read_metadata(row, key)?;
     let file = crate::backup_stream::open_source(source).map_err(|_| invalid())?;
-    decrypt_reader_bound(metadata, file, key, output)
+    decrypt_reader_bound(metadata, file, key, output).map(|_| ())
 }
 fn decrypt_reader_bound(
     metadata: Metadata,
     reader: impl Read,
     key: &SecureKey,
     output: &mut impl std::io::Write,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let mut input = HashReader {
         inner: reader,
         digest: Sha256::new(),
@@ -251,7 +367,7 @@ fn decrypt_reader_bound(
     {
         return Err(invalid());
     }
-    Ok(())
+    Ok(actual_sha256)
 }
 /// Verify the note manifest (`BLAKE3`) and catalog binding (`SHA-256`) in a single
 /// constant-memory (`64 KiB`) streaming pass over one `O_NOFOLLOW` file handle.
@@ -333,6 +449,178 @@ pub async fn validate_restored(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use std::io::Write;
+
+    #[tokio::test]
+    async fn legacy_repair_fixes_stale_paths_and_sizes_without_changing_ciphertext_or_history() {
+        let (dir, db, key, modern) = fixture().await;
+        let files = dir.path().join("files");
+        std::fs::create_dir(&files).unwrap();
+        let bytes = b"synthetic legacy bytes preserved exactly";
+        let mut ids = Vec::new();
+        let mut originals = Vec::new();
+        for format in 0..3 {
+            let path = files.join(format!("legacy-{format}.enc"));
+            let encoded = if format == 0 {
+                key.use_key(|k| {
+                    let encrypted =
+                        secure_vault_crypto::crypto::aes_gcm::encrypt_aes_gcm(bytes, k).unwrap();
+                    Ok::<_, String>(
+                        base64::engine::general_purpose::STANDARD
+                            .encode([encrypted.nonce, encrypted.ciphertext].concat()),
+                    )
+                })
+                .unwrap()
+            } else if format == 1 {
+                crate::crypto::encrypt_data_bytes_secure(bytes, &key).unwrap()
+            } else {
+                String::new()
+            };
+            if format == 2 {
+                let mut output = std::fs::File::create(&path).unwrap();
+                crate::crypto::encrypt_file_stream_with_hash(
+                    &key,
+                    &mut std::io::Cursor::new(bytes),
+                    &mut output,
+                    0,
+                )
+                .unwrap();
+                output.flush().unwrap();
+            } else {
+                std::fs::write(&path, encoded).unwrap();
+            }
+            let name = crate::crypto::encrypt_data_secure("legacy.bin", &key).unwrap();
+            let stale = format!("/obsolete/device/legacy-{format}.enc");
+            ids.push(
+                db.create_secure_file(1, &name, &stale, 7, None, None)
+                    .await
+                    .unwrap(),
+            );
+            originals.push(std::fs::read(path).unwrap());
+        }
+        let history: Vec<(String, String)> =
+            sqlx::query_as("SELECT op_id,source_snapshot FROM sync_oplog ORDER BY id")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        sqlx::query("UPDATE sync_entities SET conflict_reason='Document ancien : taille historique incohérente. Vérifiez ce document.' WHERE entity_type='secure_files' AND local_id=?").bind(ids[0]).execute(&db.pool).await.unwrap();
+        assert_eq!(
+            repair_legacy_documents(&db, &key, 1, &files).await.unwrap(),
+            3
+        );
+        let state = crate::vault::tests::state();
+        *state.data_dir.lock().await = Some(dir.path().to_owned());
+        for (index, id) in ids.into_iter().enumerate() {
+            let row = db.get_secure_file(id, 1).await.unwrap().unwrap();
+            assert!(row.filename.starts_with(PREFIX));
+            assert_eq!(row.file_size, bytes.len() as i64);
+            let path = crate::commands::files::encrypted_file_path(&state, &row.file_path)
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), originals[index]);
+            let mut clear = Vec::new();
+            decrypt_into(&row, &path, &key, &mut clear).unwrap();
+            assert_eq!(clear, bytes);
+        }
+        assert_eq!(
+            db.get_secure_file(modern.id, 1)
+                .await
+                .unwrap()
+                .unwrap()
+                .filename,
+            modern.filename
+        );
+        for (id, snapshot) in history {
+            let retained: String =
+                sqlx::query_scalar("SELECT source_snapshot FROM sync_oplog WHERE op_id=?")
+                    .bind(id)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(snapshot, retained);
+        }
+        assert_eq!(
+            repair_legacy_documents(&db, &key, 1, &files).await.unwrap(),
+            0
+        );
+        let warnings: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_entities WHERE conflict_reason LIKE 'Document ancien : taille historique incohérente.%'").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(warnings, 0);
+    }
+
+    #[tokio::test]
+    async fn legacy_repair_wrong_key_and_later_corruption_roll_back_every_catalog_change() {
+        let (dir, db, key, row) = fixture().await;
+        let legacy_name = crate::crypto::encrypt_data_secure("legacy.bin", &key).unwrap();
+        sqlx::query("UPDATE secure_files SET filename=? WHERE id=?")
+            .bind(&legacy_name)
+            .bind(row.id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let corrupt = dir.path().join("corrupt.enc");
+        std::fs::write(&corrupt, "v2:invalid").unwrap();
+        db.create_secure_file(1, &legacy_name, corrupt.to_str().unwrap(), 8, None, None)
+            .await
+            .unwrap();
+        let before: Vec<(i64, String, String, i64)> =
+            sqlx::query_as("SELECT id,filename,file_path,file_size FROM secure_files ORDER BY id")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        let events: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_oplog")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        for candidate in [&SecureKey::from_slice(&[98; 32]), &key] {
+            assert!(repair_legacy_documents(&db, candidate, 1, dir.path())
+                .await
+                .is_err());
+            let after: Vec<(i64, String, String, i64)> = sqlx::query_as(
+                "SELECT id,filename,file_path,file_size FROM secure_files ORDER BY id",
+            )
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(before, after);
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_oplog")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+            assert_eq!(events, count);
+        }
+        assert!(std::path::Path::new(&row.file_path).is_file());
+    }
+
+    #[tokio::test]
+    async fn legacy_repair_never_follows_external_paths_or_symlinks_or_invents_missing_content() {
+        let (dir, db, key, row) = fixture().await;
+        let files = dir.path().join("files");
+        std::fs::create_dir(&files).unwrap();
+        let legacy = crate::crypto::encrypt_data_secure("legacy.bin", &key).unwrap();
+        let mut paths = vec![row.file_path.clone(), "/obsolete/missing.enc".to_owned()];
+        #[cfg(unix)]
+        {
+            let link = files.join("linked.senc");
+            std::os::unix::fs::symlink(&row.file_path, &link).unwrap();
+            paths.push(link.to_str().unwrap().to_owned());
+        }
+        let original = std::fs::read(&row.file_path).unwrap();
+        for path in paths {
+            sqlx::query("UPDATE secure_files SET filename=?,file_path=? WHERE id=?")
+                .bind(&legacy)
+                .bind(&path)
+                .bind(row.id)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            assert!(repair_legacy_documents(&db, &key, 1, &files).await.is_err());
+            let after = db.get_secure_file(row.id, 1).await.unwrap().unwrap();
+            assert_eq!(after.filename, legacy);
+            assert_eq!(after.file_path, path);
+            assert_eq!(std::fs::read(&row.file_path).unwrap(), original);
+        }
+    }
     #[tokio::test]
     async fn restore_accepts_windows_and_unix_paths_with_the_same_bound_basename() {
         let (dir, db, key, mut row) = fixture().await;

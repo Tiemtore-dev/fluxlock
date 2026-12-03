@@ -28,6 +28,7 @@ pub(crate) async fn lock_vault_data(state: &AppState) {
 }
 
 pub(crate) async fn clear_transfer_state(state: &AppState) {
+    state.sync_activity.reset();
     if let Some(manager) = state.transfer_manager.lock().await.as_ref() {
         *manager.visible.lock().await = false;
         manager.stop_offers().await;

@@ -20,6 +20,7 @@ async fn fixture(seed: u8) -> Fixture {
     let token = Arc::new(Mutex::new(Some("test-session".into())));
     let id = uuid::Uuid::new_v4().to_string();
     let state = AppState {
+        sync_activity: Default::default(),
         autofill: Arc::new(crate::autofill::Service::default()),
         #[cfg(desktop)]
         ssh_agent: std::sync::Arc::new(crate::ssh_agent::Manager::default()),

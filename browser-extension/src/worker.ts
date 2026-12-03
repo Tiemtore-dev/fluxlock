@@ -204,7 +204,7 @@ async function verifyTarget() {
     target: { tabId: target.tab_id, documentIds: [target.document_id] },
     world: 'ISOLATED',
     func: documentAction,
-    args: [target.origin, 'login', undefined, formToken],
+    args: [target.origin, 'login', null, formToken ?? ''],
   })
   const result = results?.[0]
   if (
@@ -231,7 +231,7 @@ async function verifyCardTarget(forceIframeCopy = false) {
     target: { tabId: target.tab_id, documentIds: [target.document_id] },
     world: 'ISOLATED',
     func: documentAction,
-    args: [target.origin, 'card', undefined, formToken],
+    args: [target.origin, 'card', null, formToken ?? ''],
   })
   const result = results?.[0]
   if (result?.documentId !== target.document_id) throw new Error('Paiement incompatible')
@@ -258,7 +258,7 @@ async function verifyTotpTarget() {
     target: { tabId: target.tab_id, documentIds: [target.document_id] },
     world: 'ISOLATED',
     func: documentAction,
-    args: [target.origin, 'totp', undefined, formToken],
+    args: [target.origin, 'totp', null, formToken ?? ''],
   })
   const result = results?.[0]
   if (
@@ -280,7 +280,7 @@ async function verifyProfileTarget() {
     target: { tabId: target.tab_id, documentIds: [target.document_id] },
     world: 'ISOLATED',
     func: documentAction,
-    args: [target.origin, 'profile', undefined, formToken],
+    args: [target.origin, 'profile', null, formToken ?? ''],
   })
   const result = results?.[0]
   if (

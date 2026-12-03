@@ -37,6 +37,7 @@ mod signed_log;
 #[cfg(desktop)]
 mod ssh_agent;
 pub(crate) mod sync_blobs;
+pub(crate) mod sync_activity;
 pub(crate) mod sync_commands;
 pub(crate) mod sync_journal;
 pub(crate) mod sync_portable;
@@ -191,6 +192,7 @@ pub async fn get_or_fetch_vault_key(
 // État global de l'application
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) sync_activity: sync_activity::Tracker,
     pub autofill: Arc<autofill::Service>,
     #[cfg(desktop)]
     pub(crate) ssh_agent: Arc<ssh_agent::Manager>,
@@ -238,6 +240,7 @@ impl AppState {
         let session_token = Arc::new(Mutex::new(None));
         Self {
             autofill: Arc::new(autofill::Service::default()),
+            sync_activity: Default::default(),
             #[cfg(desktop)]
             ssh_agent: Arc::new(ssh_agent::Manager::default()),
             #[cfg(desktop)]
@@ -576,6 +579,7 @@ pub fn run() {
                     delete_passkey_entry,
                     transfer::vault_sync::get_vault_sync_status,
                     sync_commands::content_sync_status,
+                    sync_commands::content_sync_activity,
                     sync_commands::configure_content_peer,
                     sync_commands::trigger_content_sync,
                     sync_commands::get_sync_conflicts,

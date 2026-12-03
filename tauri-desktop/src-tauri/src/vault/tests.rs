@@ -5,6 +5,7 @@ use tokio::sync::{Mutex, RwLock};
 pub(crate) fn state() -> AppState {
     let token = Arc::new(Mutex::new(None));
     AppState {
+        sync_activity: Default::default(),
         autofill: Arc::new(crate::autofill::Service::default()),
         #[cfg(desktop)]
         ssh_agent: std::sync::Arc::new(crate::ssh_agent::Manager::default()),

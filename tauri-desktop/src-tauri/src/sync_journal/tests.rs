@@ -52,6 +52,52 @@ struct Device {
     store: crate::transfer::trust_store::TrustStore,
     files: std::path::PathBuf,
 }
+
+#[tokio::test]
+async fn legacy_file_size_is_derived_from_authenticated_bytes_and_reported_without_rewriting_source() {
+    let mut a = Device::new(31).await;
+    let mut b = Device::new(32).await;
+    a.connect(&mut b).await;
+    let bytes = b"synthetic historical bytes preserved exactly";
+    let path = a.files.join("legacy.enc");
+    std::fs::write(&path, crate::crypto::encrypt_data_bytes_secure(bytes, &a.key).unwrap()).unwrap();
+    let name = crate::crypto::encrypt_data_secure("legacy.bin", &a.key).unwrap();
+    let id = a.db.create_secure_file(1, &name, path.to_str().unwrap(), 7, None, None).await.unwrap();
+    let snapshot_before: String = sqlx::query_scalar("SELECT source_snapshot FROM sync_oplog WHERE entity_type='secure_files'").fetch_one(&a.db.pool).await.unwrap();
+    a.send(&b).await;
+    let received = b.db.get_secure_files(1).await.unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].file_size, bytes.len() as i64);
+    let mut clear = Vec::new();
+    crate::file_catalog::decrypt_into(&received[0], std::path::Path::new(&received[0].file_path), &b.key, &mut clear).unwrap();
+    assert_eq!(clear, bytes);
+    assert_eq!(a.db.get_secure_file(id, 1).await.unwrap().unwrap().file_size, 7);
+    let snapshot_after: String = sqlx::query_scalar("SELECT source_snapshot FROM sync_oplog WHERE entity_type='secure_files'").fetch_one(&a.db.pool).await.unwrap();
+    assert_eq!(snapshot_before, snapshot_after);
+    let warning: Option<String> = sqlx::query_scalar("SELECT conflict_reason FROM sync_entities WHERE entity_type='secure_files'").fetch_one(&a.db.pool).await.unwrap();
+    assert!(warning.unwrap().contains("taille historique"));
+}
+
+#[tokio::test]
+async fn file_replication_still_rejects_wrong_key_bound_size_and_legacy_digest_mismatch() {
+    let a = Device::new(33).await;
+    let bytes = b"synthetic protected bytes";
+    let path = a.files.join("bound.senc");
+    let mut output = std::fs::File::create(&path).unwrap();
+    crate::crypto::encrypt_file_stream_with_hash(&a.key, &mut std::io::Cursor::new(bytes), &mut output, 0).unwrap();
+    drop(output);
+    let id = crate::file_catalog::create(&a.db, &a.key, 1, "bound.bin", path.to_str().unwrap(), bytes.len() as i64, None, None).await.unwrap();
+    let row = a.db.get_secure_file(id, 1).await.unwrap().unwrap();
+    let mut raw = serde_json::to_value(&row).unwrap();
+    let cancellation = crate::sync_blobs::CancelWork::new();
+    assert!(crate::sync_blobs::native_hash(&raw, &SecureKey::from_slice(&[99;32]), &a.files, cancellation.0.clone()).is_err());
+    raw["file_size"] = serde_json::json!(7);
+    assert!(crate::sync_blobs::native_hash(&raw, &a.key, &a.files, cancellation.0.clone()).is_err());
+    raw["filename"] = serde_json::json!(crate::crypto::encrypt_data_secure("legacy.bin", &a.key).unwrap());
+    raw["file_size"] = serde_json::json!(bytes.len());
+    raw["integrity_hash"] = serde_json::json!("0".repeat(64));
+    assert!(crate::sync_blobs::native_hash(&raw, &a.key, &a.files, cancellation.0.clone()).is_err());
+}
 impl Device {
     async fn new(seed: u8) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -296,6 +342,7 @@ impl Device {
             isolation: isolation.clone(),
             token: "fixture-session".into(),
             content: Some(crate::transfer::content_sync::Runtime {
+                monitor: Default::default(),
                 lifecycle: Arc::new(tokio::sync::RwLock::new(())),
                 session: Arc::new(tokio::sync::Mutex::new(Some(crate::vault::VaultSession {
                     vault_id: "fixture".into(),
@@ -319,6 +366,25 @@ impl Device {
     }
 }
 use std::sync::Arc;
+#[tokio::test]
+async fn sync_lease_keeps_session_available_while_database_is_busy() {
+    let device = Device::new(1).await;
+    let worker = device.worker().await;
+    let runtime = worker.content.as_ref().unwrap();
+    let database = runtime.db.lock().await;
+    let lease = runtime.lease();
+    tokio::pin!(lease);
+    // Poll exactly once: lease must wait for the database without retaining
+    // the session that GUI file reads need while owning the database mutex.
+    tokio::select! {
+        biased;
+        _ = &mut lease => panic!("database must still be busy"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(runtime.session.try_lock().is_ok(), "sync holds the session while waiting for the database");
+    drop(database);
+    tokio::time::timeout(std::time::Duration::from_secs(1), lease).await.unwrap().unwrap();
+}
 async fn tls_roundtrip(
     a: &crate::transfer::registry_sync::RegistrySync,
     b: &crate::transfer::registry_sync::RegistrySync,

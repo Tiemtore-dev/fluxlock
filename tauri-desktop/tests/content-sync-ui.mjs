@@ -15,6 +15,7 @@ try {
    const vault={id:'legacy',name:'Personnel',schema_version:1,created_at:'fixture'}
    let token=null,enabled=false,resolved=false
    window.__calls=[];window.__delayVersion=false
+   window.__syncActivity={running:false,phase:'idle',sent:0,received:0,applied:0,bytes_sent:0,bytes_received:0,elapsed_secs:0,unchanged_secs:0,error:null,recent_success:false}
    window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:()=>{}}
    window.__TAURI_INTERNALS__={transformCallback:()=>1,invoke:async(command,args={})=>{
     window.__calls.push([command,args])
@@ -32,6 +33,8 @@ try {
      case 'transfer_get_visibility':return true
      case 'transfer_get_sync_settings':return {enabled:true,devices:[{name:'Autre appareil',verifying_key:'fixture-peer',added_at:'fixture'}],device_verifying_key:'self'}
      case 'content_sync_status':return {space:'11111111-1111-4111-8111-111111111111',peers:enabled?[{key:'fixture-peer',last_success:null,last_error:'L’autre appareil doit autoriser le contenu'}]:[],versions:10001,unprepared:0,pending:0,receiving:0,conflicts:resolved?0:1}
+     case 'content_sync_activity':return {...window.__syncActivity}
+     case 'trigger_content_sync':window.__syncActivity={...window.__syncActivity,running:true,phase:'searching',error:null};return
      case 'configure_content_peer':if(args.group==='bad')throw 'Identifiant de groupe invalide';enabled=args.enabled;return
      case 'get_sync_conflicts':return resolved?[]:[{object:'22222222-2222-4222-8222-222222222222',table:'passwords',reason:'Versions concurrentes à résoudre',versions:[{id:'a',deleted:false,created_at:'2026-11-27',current:true},{id:'b',deleted:true,created_at:'2026-11-27',current:false}]}]
      case 'get_sync_version':if(window.__delayVersion)await new Promise(r=>window.__finishVersion=r);return {title:'Fixture',password:args.reveal?'SYNTHETIC-SYNC-SECRET':'[masqué]'}
@@ -58,6 +61,31 @@ try {
   await page.getByRole('button',{name:'Désactiver le contenu',exact:true}).waitFor()
   const context=await page.evaluate(()=>window.__calls.find(([c])=>c==='configure_content_peer')[1].context)
   assert.equal(context.vault_id,'legacy');assert.equal(context.token,'fixture-session')
+  await page.getByText('L’autre appareil doit autoriser le contenu',{exact:true}).waitFor()
+  await page.getByRole('button',{name:'Synchroniser maintenant',exact:true}).click()
+  await page.getByRole('progressbar',{name:'Synchronisation en cours'}).waitFor()
+  assert.equal(await page.getByText('L’autre appareil doit autoriser le contenu',{exact:true}).count(),0)
+  await page.evaluate(()=>Object.assign(window.__syncActivity,{phase:'receiving',received:12,bytes_received:4096}))
+  await page.clock.fastForward(1100)
+  await page.getByRole('status').filter({hasText:'12 reçues'}).waitFor()
+  await capture('sync-progress')
+  await page.evaluate(()=>Object.assign(window.__syncActivity,{running:false,phase:'idle',error:'Connexion synthétique interrompue'}))
+  await page.clock.fastForward(1100)
+  await page.getByRole('status').filter({hasText:'Connexion synthétique interrompue'}).waitFor()
+  assert.equal(await page.getByRole('progressbar').count(),0)
+  await page.getByRole('button',{name:'Synchroniser maintenant',exact:true}).click()
+  await page.getByRole('progressbar').waitFor()
+  assert.equal(await page.getByText('Connexion synthétique interrompue',{exact:true}).count(),0)
+  // Indicator belongs to the shell and survives a page change.
+  await page.evaluate(()=>{history.pushState(null,'','/');dispatchEvent(new PopStateEvent('popstate'))})
+  await page.getByRole('heading',{name:'Votre coffre',exact:true}).waitFor()
+  await page.getByRole('progressbar').waitFor()
+  await page.evaluate(()=>{history.pushState(null,'','/transfer');dispatchEvent(new PopStateEvent('popstate'))})
+  await page.getByRole('button',{name:'Appareils',exact:true}).click()
+  await page.evaluate(()=>Object.assign(window.__syncActivity,{running:false,phase:'idle',error:null,recent_success:true}))
+  await page.clock.fastForward(1100)
+  await page.getByRole('status').filter({hasText:'Échange terminé'}).waitFor()
+  assert.equal(await page.getByRole('progressbar').count(),0)
   await page.getByRole('radio').first().check()
   await page.getByRole('button',{name:'Examiner la version',exact:true}).click();await page.locator('pre').filter({hasText:'[masqué]'}).waitFor()
   await capture('sync-version')
@@ -74,6 +102,6 @@ try {
   const chosen=await page.evaluate(()=>window.__calls.find(([c])=>c==='resolve_sync_conflict')[1].chosen)
   assert.equal(chosen,'b');assert.deepEqual(errors,[])
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false)
-  await page.close();console.log(`PASS content consent, errors, conflict, secret expiry and cancellation ${width}px ${colorScheme} (IPC fixture)`)
+  await page.close();console.log(`PASS content consent, live ring/counters, retry/errors, shell navigation, conflict, secret expiry and cancellation ${width}px ${colorScheme} (IPC fixture)`)
  }
 }finally{await browser.close()}

@@ -19,6 +19,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone)]
 pub(crate) struct Runtime {
+    pub monitor: crate::sync_activity::Tracker,
     pub lifecycle: Arc<RwLock<()>>,
     pub session: Arc<Mutex<Option<crate::vault::VaultSession>>>,
     pub db: Arc<Mutex<Option<Database>>>,
@@ -36,8 +37,12 @@ pub(crate) struct Lease {
     _guard: tokio::sync::OwnedRwLockReadGuard<()>,
 }
 impl Runtime {
-    pub async fn new(state: &crate::AppState) -> Result<Self, String> {
+    pub async fn new(
+        state: &crate::AppState,
+        monitor: crate::sync_activity::Tracker,
+    ) -> Result<Self, String> {
         Ok(Self {
+            monitor,
             lifecycle: state.auth_lifecycle.clone(),
             session: state.vault_session.clone(),
             db: state.db.clone(),
@@ -75,14 +80,18 @@ impl Runtime {
         self.check().await?;
         let guard = self.lifecycle.clone().read_owned().await;
         self.check().await?;
+        // GUI reads acquire the database before reading their session key.
+        // Never hold that session while awaiting the database mutex.
+        let db = {
+            let database = self.db.lock().await;
+            Database {
+                pool: database.as_ref().ok_or("Coffre indisponible")?.pool.clone(),
+            }
+        };
         let session = self.session.lock().await;
         let session = session.as_ref().ok_or("Coffre verrouillé")?;
-        let db = self.db.lock().await;
-        let db = db.as_ref().ok_or("Coffre indisponible")?;
         Ok(Lease {
-            db: Database {
-                pool: db.pool.clone(),
-            },
+            db,
             key: session
                 .key
                 .use_key(|k| Ok::<_, String>(SecureKey::from_slice(k)))?,
@@ -256,6 +265,7 @@ pub(crate) async fn exchange(
     io: &mut Box<dyn AsyncReadWrite>,
     binding: &[u8; 32],
     server: bool,
+    progress: &crate::sync_activity::Attempt,
 ) -> Result<bool, String> {
     let lease = runtime.lease().await?;
     let mut session = hybrid(io, binding, server).await?;
@@ -307,11 +317,12 @@ pub(crate) async fn exchange(
             remote_instance,
             &mut session,
             io,
+            progress,
         )
         .await?;
-        send_versions(runtime, &lease, store, peer, &mut session, io).await?;
+        send_versions(runtime, &lease, store, peer, &mut session, io, progress).await?;
     } else {
-        send_versions(runtime, &lease, store, peer, &mut session, io).await?;
+        send_versions(runtime, &lease, store, peer, &mut session, io, progress).await?;
         receive_versions(
             runtime,
             &lease,
@@ -320,6 +331,7 @@ pub(crate) async fn exchange(
             remote_instance,
             &mut session,
             io,
+            progress,
         )
         .await?;
     }
@@ -333,6 +345,7 @@ async fn send_versions(
     peer: &str,
     session: &mut SecureSession,
     io: &mut Box<dyn AsyncReadWrite>,
+    progress: &crate::sync_activity::Attempt,
 ) -> Result<(), String> {
     let request = recv(session, io).await?;
     let Packet::Request { seq, id } = &request else {
@@ -352,6 +365,7 @@ async fn send_versions(
         runtime.check().await?;
         journal::authorize_peer(&lease.db, &*store.lock().await, peer).await?;
         // Keep the authenticated receiver informed during signing/file hashing.
+        progress.phase("preparing");
         let preparing = async {
             let _database = runtime.db.lock().await;
             let trust = store.lock().await;
@@ -370,6 +384,7 @@ async fn send_versions(
             break;
         }
         for (seq, id, raw) in rows {
+            progress.phase("sending");
             runtime.check().await?;
             journal::authorize_peer(&lease.db, &*store.lock().await, peer).await?;
             let op = journal::read_op(&lease.db, &lease.key, &id).await?;
@@ -429,6 +444,7 @@ async fn send_versions(
                                     },
                                 )
                                 .await?;
+                                progress.bytes(true, bytes.len() - begin);
                             }
                             skipped = end;
                         }
@@ -450,6 +466,7 @@ async fn send_versions(
                 return Err("Accusé de réception de version invalide".into());
             }
             after = seq;
+            progress.sent();
         }
     }
     send(session, io, &Packet::Done).await?;
@@ -472,15 +489,17 @@ async fn receive_versions(
     instance: &str,
     session: &mut SecureSession,
     io: &mut Box<dyn AsyncReadWrite>,
+    progress: &crate::sync_activity::Attempt,
 ) -> Result<(), String> {
-    let progress: Option<(i64, String)> =
+    progress.phase("receiving");
+    let cursor: Option<(i64, String)> =
         sqlx::query_as("SELECT seq,op_id FROM sync_progress WHERE peer=? AND instance_id=?")
             .bind(peer)
             .bind(instance)
             .fetch_optional(&lease.db.pool)
             .await
             .map_err(journal::sql)?;
-    let (seq, id) = progress.unwrap_or((0, String::new()));
+    let (seq, id) = cursor.unwrap_or((0, String::new()));
     send(session, io, &Packet::Request { seq, id }).await?;
     let begin = recv(session, io).await?;
     let Packet::Begin { after } = &begin else {
@@ -555,6 +574,7 @@ async fn receive_versions(
                     journal::authorize_peer(&lease.db, &*store.lock().await, peer).await?;
                     crate::sync_blobs::save_chunk(&lease.db, &op.id, index, bytes, &lease.key)
                         .await?;
+                    progress.bytes(false, bytes.len());
                     index += 1;
                 }
                 Packet::EndBlob => break,
@@ -584,7 +604,9 @@ async fn receive_versions(
         )
         .await?;
         after = *seq;
+        progress.received();
     }
+    progress.phase("applying");
     let applying = async {
         let _database = runtime.db.lock().await;
         journal::apply_ready(
@@ -599,7 +621,7 @@ async fn receive_versions(
     tokio::pin!(applying);
     let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
     loop {
-        tokio::select! {result=&mut applying=>{result?;break;},_=heartbeat.tick()=>{runtime.check().await?;send(session,io,&Packet::Busy).await?;}}
+        tokio::select! {result=&mut applying=>{progress.applied(result?);break;},_=heartbeat.tick()=>{runtime.check().await?;send(session,io,&Packet::Busy).await?;}}
     }
     let pending: i64 =
         sqlx::query_scalar("SELECT count(*) FROM sync_oplog WHERE user_id=? AND processed=0")

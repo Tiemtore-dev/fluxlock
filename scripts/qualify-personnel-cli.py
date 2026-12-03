@@ -82,7 +82,7 @@ def main():
                               {'title': 'Platform', 'password': 'synthetic item only'}))
             listing = cli(['item', 'list', 'passwords'])
             check('synthetic item only' not in json.dumps(listing), 'list does not reveal password')
-            attack_title = 'Terminal fixture\x1b]52;c;fixture\x07\u202e\nforged'
+            attack_title = 'Fixture\x1b]52;c;x\x07\u202e\nforged'
             cli(['item', 'create', 'passwords'], {'title': attack_title, 'password': 'synthetic item only'})
 
             def human(words, master=password):
@@ -94,9 +94,10 @@ def main():
                 return process
 
             readable = human(['item', 'list', 'passwords'])
-            check(readable.returncode == 0 and 'Titre : ' in readable.stdout
-                  and 'Identifiant : ' in readable.stdout and '"ok"' not in readable.stdout,
-                  'redirected output is readable text by default')
+            check(readable.returncode == 0 and '| Identifiant |' in readable.stdout
+                  and 'Titre' in readable.stdout and 'Platform' in readable.stdout
+                  and '[1]' not in readable.stdout and '"ok"' not in readable.stdout,
+                  'redirected record lists use a readable table by default')
             check('synthetic item only' not in readable.stdout + readable.stderr,
                   'human listing never reveals passwords')
             check('\x1b' not in readable.stdout and '\u202e' not in readable.stdout
