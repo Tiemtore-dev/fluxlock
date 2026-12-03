@@ -30,7 +30,7 @@ def main():
         package.write(ROOT / 'scripts/install-browser-host.py', 'install-browser-host.py')
         package.writestr('INSTALLATION.md', '''# Relais natif FluXlock
 
-Installez la nouvelle application FluXlock et l’extension Chromium 0.4.0.
+Installez la nouvelle application FluXlock et l’extension Chromium fournie.
 Décompressez ce relais dans un emplacement durable, accessible en écriture
 uniquement à votre compte. Sous Unix, rendez le binaire exécutable si nécessaire.
 

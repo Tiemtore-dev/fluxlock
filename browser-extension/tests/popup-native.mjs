@@ -53,8 +53,13 @@ try {
   assert.equal(size.contentWidth, 520, JSON.stringify(size))
   assert.equal(size.clientWidth, 520, JSON.stringify(size))
   assert.ok(size.contentHeight <= size.height + 1, JSON.stringify(size))
-  assert.ok(size.height <= 340, JSON.stringify(size))
+  assert.ok(size.height <= 380, JSON.stringify(size))
   assert.equal(size.state, 'idle')
+  const passwordFallback = await command('Runtime.evaluate', {
+    expression: "document.getElementById('start-password').getBoundingClientRect().height > 0",
+    returnByValue: true,
+  })
+  assert.equal(passwordFallback.result.value, true, 'The actual popup must retain its password fallback')
   const screenshot = await command('Page.captureScreenshot', { format: 'png' })
   await mkdir(output, { recursive: true })
   await writeFile(path.join(output, 'actual-toolbar-popup.png'), Buffer.from(screenshot.data, 'base64'))
