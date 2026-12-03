@@ -728,3 +728,81 @@ async fn ten_thousand_operations_three_independent_tls_devices() {
         assert_eq!(pending, 0);
     }
 }
+
+#[tokio::test]
+async fn legacy_vault_keys_blank_totp_and_device_bound_passkeys_do_not_block_replication() {
+    let mut a = Device::new(21).await;
+    let mut b = Device::new(22).await;
+    a.connect(&mut b).await;
+
+    // 1. Legacy v2.5 imported GPG key with RSA-4096 label (not in normalize_key_material).
+    let enc_key_name = crate::crypto::encrypt_field_secure(
+        "Legacy GPG",
+        &a.key,
+        1,
+        "secure_keys",
+        "key_name",
+    )
+    .unwrap();
+    let enc_key_data = crate::crypto::encrypt_field_secure(
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlegacy-rsa-4096\n-----END PGP PRIVATE KEY BLOCK-----",
+        &a.key,
+        1,
+        "secure_keys",
+        "key_data",
+    )
+    .unwrap();
+    a.db.create_secure_key(1, &enc_key_name, "gpg", &enc_key_data, "RSA-4096")
+        .await
+        .unwrap();
+
+    // 2. Legacy v2.5 password with blank encrypted totp_secret.
+    let enc_title =
+        crate::crypto::encrypt_field_secure("Legacy Site", &a.key, 1, "passwords", "title")
+            .unwrap();
+    let enc_pw =
+        crate::crypto::encrypt_field_secure("s3cr3t!", &a.key, 1, "passwords", "password")
+            .unwrap();
+    let enc_blank_totp =
+        crate::crypto::encrypt_field_secure("   ", &a.key, 1, "passwords", "totp_secret")
+            .unwrap();
+    let pw_id = a
+        .db
+        .create_password(1, &enc_title, None, &enc_pw, None, None, None)
+        .await
+        .unwrap();
+    a.db.set_password_totp_secret(pw_id, 1, Some(&enc_blank_totp))
+        .await
+        .unwrap();
+
+    // 3. Pre-v3 local passkey (must be skipped cleanly as wire_version=-1, including its deletion).
+    let legacy_pk_id = a
+        .db
+        .create_passkey(
+            1,
+            "legacy-cred-id",
+            "example.test",
+            "Example",
+            "v2:aad:legacy-handle",
+            "v2:aad:legacy-user",
+            "v2:aad:legacy-display",
+            -7,
+            "legacy-pub",
+            "v2:aad:legacy-priv",
+        )
+        .await
+        .unwrap();
+    a.db.delete_passkey(legacy_pk_id, 1).await.unwrap();
+
+    let aw = a.worker().await;
+    let bw = b.worker().await;
+    tls_roundtrip(&aw, &bw).await;
+
+    assert_eq!(b.db.get_passwords(1).await.unwrap().len(), 1);
+    assert_eq!(b.db.get_secure_keys(1).await.unwrap().len(), 1);
+    assert_eq!(b.db.get_passkeys(1).await.unwrap().len(), 0);
+
+    // Local source metadata on device A remains untouched ("RSA-4096").
+    let src_keys = a.db.get_secure_keys(1).await.unwrap();
+    assert_eq!(src_keys[0].algorithm, "RSA-4096");
+}

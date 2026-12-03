@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 const MAX_INPUT: u64 = 64 * 1024 * 1024;
 #[derive(Parser)]
 #[command(
-    name = "securevault-cli",
+    name = "fluxlock",
     version,
     about = "CLI Personnel — mêmes coffres et services natifs que l’application"
 )]
@@ -31,7 +31,7 @@ pub struct Program {
     /// Première ligne stdin = chaîne JSON (permet un mot de passe contenant un retour à la ligne)
     #[arg(long, global = true, conflicts_with = "password_stdin")]
     password_json_stdin: bool,
-    /// Sortie JSON compacte et codes de retour stables
+    /// Sortie JSON compacte pour les scripts (texte lisible par défaut)
     #[arg(long, global = true)]
     json: bool,
     /// Durée maximale de la commande (1–3600 secondes)
@@ -133,7 +133,8 @@ enum Command {
 enum Vault {
     List,
     Select {
-        id: String,
+        /// Identifiant positionnel ou --vault ID
+        id: Option<String>,
     },
     Create {
         #[arg(long)]
@@ -476,7 +477,15 @@ impl Program {
             Command::Lock => Action::Lock,
             Command::Vault { command } => match command {
                 Vault::List => Action::Vaults,
-                Vault::Select { id } => Action::SelectVault { id: id.clone() },
+                Vault::Select { id } => {
+                    if matches!((id.as_deref(), self.vault.as_deref()), (Some(a), Some(b)) if a != b) {
+                        return Err(error(2, "Les deux identifiants de coffre sont contradictoires"));
+                    }
+                    Action::SelectVault {
+                        id: id.clone().or_else(|| self.vault.clone())
+                            .ok_or_else(|| error(2, "Indiquez vault select ID ou vault select --vault ID"))?,
+                    }
+                },
                 Vault::Create {
                     name,
                     username,
@@ -700,24 +709,25 @@ impl Program {
         })
     }
 }
-fn print(reply: &Reply, compact: bool) -> Result<(), Failure> {
-    let bytes = if compact {
-        reply.encode().map_err(Failure::from)?
+fn print(reply: &Reply, json: bool) -> Result<(), Failure> {
+    let result = if json {
+        let bytes = reply.encode().map_err(Failure::from)?;
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(&bytes)
+            .and_then(|_| stdout.write_all(b"\n"))
+            .and_then(|_| stdout.flush())
+    } else if reply.error.is_some() {
+        let mut stderr = io::stderr().lock();
+        super::output::human(&mut stderr, reply).and_then(|_| stderr.flush())
     } else {
-        Zeroizing::new(
-            serde_json::to_vec_pretty(reply).map_err(|_| error(6, "Sortie JSON impossible"))?,
-        )
+        let mut stdout = io::stdout().lock();
+        super::output::human(&mut stdout, reply).and_then(|_| stdout.flush())
     };
-    let mut stdout = io::stdout().lock();
-    stdout
-        .write_all(&bytes)
-        .and_then(|_| stdout.write_all(b"\n"))
-        .and_then(|_| stdout.flush())
-        .map_err(|_| error(6, "Sortie interrompue (pipe fermé)"))
+    result.map_err(|_| error(6, "Sortie interrompue (pipe fermé)"))
 }
 fn completion(shell: &str) -> String {
     let words="vault status unlock lock serve item key totp passkey file backup csv sync ssh git completion rpc run exec list select create rename get update delete generate import export code register authenticate add attachment restore inspect peers enable disable conflicts version resolve pair-start pair-join pair-status visible hidden --root --vault --json --password-stdin --password-json-stdin --timeout --help --version --input --reveal --revision --offset --limit --output --ttl --unlock --origin --name --kind --algorithm --username --email --same-password --group --after --cross-network --cwd --stdin-file --inherit-stdin --inherit-env start stop revoke requests approve deny --ids --max-signatures --purpose --without-confirmation --foreground configure public";
-    match shell{"bash"=>format!("_fluxlock_complete() {{ COMPREPLY=( $(compgen -W '{words}' -- \"${{COMP_WORDS[COMP_CWORD]}}\") ); }}\ncomplete -F _fluxlock_complete securevault-cli\n"),"zsh"=>format!("#compdef securevault-cli\n_arguments '*:commande:({words})'\n"),_=>format!("complete -c securevault-cli -f -a '{words}'\n")}
+    match shell{"bash"=>format!("_fluxlock_complete() {{ COMPREPLY=( $(compgen -W '{words}' -- \"${{COMP_WORDS[COMP_CWORD]}}\") ); }}\ncomplete -F _fluxlock_complete fluxlock fl\n"),"zsh"=>format!("#compdef fluxlock fl\n_arguments '*:commande:({words})'\n"),_=>format!("complete -c fluxlock -f -a '{words}'\ncomplete -c fl -w fluxlock\n")}
 }
 async fn state(root: &Path) -> Result<Arc<crate::AppState>, Failure> {
     crate::vault::private_directory(root).map_err(Failure::from)?;
@@ -741,7 +751,7 @@ pub async fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
             return code;
         }
     };
-    let compact = cli.json || !io::stdout().is_terminal();
+    let compact = cli.json || matches!(&cli.command, Command::Rpc);
     let mut process_exit = None;
     let result=async{
   if let Command::Completion{shell}=&cli.command{io::stdout().write_all(completion(shell).as_bytes()).map_err(|_|error(6,"Sortie interrompue"))?;return Ok(None);}
@@ -753,7 +763,7 @@ pub async fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
    let state=state(&root).await?;return Ok(Some(rpc::execute(&state,&mut request).await));
   }
   let owner=rpc::available(&root).await.map_err(Failure::from)?;
-  let password=secret(&mut reader,cli.password_stdin,cli.password_json_stdin,cli.needs_password()||owner)?;
+  let password=secret(&mut reader,cli.password_stdin,cli.password_json_stdin,cli.needs_password())?;
   if let Command::Run{input:p,cwd,stdin_file,inherit_stdin,inherit_env,program}=&cli.command {
    if *inherit_stdin && (cli.password_stdin || cli.password_json_stdin || p==Path::new("-") || !io::stdin().is_terminal()) {return Err(error(2,"--inherit-stdin exige un TTY, un manifeste en fichier et l’authentification masquée"));}
    let data=crate::sync_portable::SecretValue(input(&mut reader,p)?);
@@ -850,9 +860,7 @@ pub async fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
    };
    let initial_reply = Reply::result(model::json(&status).map_err(Failure::from));
    print(&initial_reply, compact)?;
-   if let Some(endpoint) = &status.endpoint {
-    eprintln!("Agent SSH autonome actif (TTL {}s) ; SSH_AUTH_SOCK={endpoint}", *ttl);
-   }
+   eprintln!("Agent SSH autonome actif (TTL {}s).", *ttl);
    let mut stopping = false;
    let mut expires = tokio::time::interval(Duration::from_millis(200));
    let started = std::time::Instant::now();
@@ -929,5 +937,45 @@ pub async fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
             eprintln!("{}", error.message);
             error.code as i32
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn selection(args: &[&str]) -> Result<String, Failure> {
+        let cli = Program::try_parse_from(args).unwrap();
+        assert!(!cli.needs_password());
+        match cli.action(&mut &b""[..], "")? {
+            Action::SelectVault { id } => Ok(id),
+            _ => panic!("wrong command"),
+        }
+    }
+
+    #[test]
+    fn vault_select_accepts_both_selectors_and_rejects_missing_or_conflicting_ids() {
+        for args in [
+            vec!["fluxlock", "vault", "select", "legacy"],
+            vec!["fluxlock", "vault", "select", "--vault", "legacy"],
+            vec!["fluxlock", "--vault", "legacy", "vault", "select"],
+            vec!["fluxlock", "--vault", "legacy", "vault", "select", "legacy"],
+        ] {
+            assert_eq!(selection(&args).ok().as_deref(), Some("legacy"));
+        }
+        assert_eq!(selection(&["fluxlock", "vault", "select"]).err().unwrap().code, 2);
+        assert_eq!(selection(&["fluxlock", "--vault", "other", "vault", "select", "legacy"]).err().unwrap().code, 2);
+    }
+
+    #[test]
+    fn both_command_names_parse_and_completions_register_the_alias() {
+        for name in ["fluxlock", "fl"] {
+            let cli = Program::try_parse_from([name, "--json", "status"]).unwrap();
+            assert!(cli.json);
+            assert!(!cli.needs_password());
+        }
+        assert!(completion("bash").contains("complete -F _fluxlock_complete fluxlock fl"));
+        assert!(completion("zsh").contains("#compdef fluxlock fl"));
+        assert!(completion("fish").contains("complete -c fl -w fluxlock"));
     }
 }

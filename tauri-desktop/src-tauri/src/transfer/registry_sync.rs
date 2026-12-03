@@ -37,29 +37,30 @@ impl RegistrySync {
     pub async fn run(self, listener: TransportListener, discovery: DiscoveryService) {
         let mut ticks = tokio::time::interval(SYNC_INTERVAL);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let wake = discovery.sync_wake();
+        let mut warmup = Some(Box::pin(tokio::time::sleep(Duration::from_secs(2))));
         let mut jobs = JoinSet::new();
         let accepting = listener.accept();
         tokio::pin!(accepting);
         loop {
-            tokio::select! {
-                _ = ticks.tick() => {
-                    if self.check_access().await.is_err() {
-                        break;
+            let woken = wake.notified();
+            tokio::pin!(woken);
+            let should_scan = tokio::select! {
+                _ = ticks.tick() => true,
+                _ = async {
+                    if let Some(timer) = warmup.as_mut() {
+                        timer.await;
+                    } else {
+                        std::future::pending::<()>().await;
                     }
-                    let fingerprints = self.trust_store.lock().await.registry_sync_fingerprints();
-                    let port = if fingerprints.is_empty() { 0 } else { listener.local_port };
-                    discovery.advertise_registry_sync(port).await;
-                    for peer in discovery.get_registry_sync_peers(&fingerprints).await {
-                        if jobs.len() >= MAX_CONNECTIONS - 1 {
-                            break;
-                        }
-                        let sync = self.clone();
-                        jobs.spawn(async move {
-                            if let Ok(connection) = connect_to_peer(&peer).await {
-                                let _ = sync.guarded_exchange(connection, false).await;
-                            }
-                        });
-                    }
+                } => {
+                    warmup = None;
+                    true
+                }
+                _ = &mut woken => {
+                    // Coalesce burst notifications without stalling incoming accepts.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    true
                 }
                 connection = &mut accepting, if jobs.len() < MAX_CONNECTIONS => {
                     accepting.set(listener.accept());
@@ -72,8 +73,28 @@ impl RegistrySync {
                         // An invalid or interrupted connection must not stop the listener.
                         tokio::time::sleep(Duration::from_millis(300)).await;
                     }
+                    false
                 }
-                _ = jobs.join_next(), if !jobs.is_empty() => {}
+                _ = jobs.join_next(), if !jobs.is_empty() => false,
+            };
+            if should_scan {
+                if self.check_access().await.is_err() {
+                    break;
+                }
+                let fingerprints = self.trust_store.lock().await.registry_sync_fingerprints();
+                let port = if fingerprints.is_empty() { 0 } else { listener.local_port };
+                discovery.advertise_registry_sync(port).await;
+                for peer in discovery.get_registry_sync_peers(&fingerprints).await {
+                    if jobs.len() >= MAX_CONNECTIONS - 1 {
+                        break;
+                    }
+                    let sync = self.clone();
+                    jobs.spawn(async move {
+                        if let Ok(connection) = connect_to_peer(&peer).await {
+                            let _ = sync.guarded_exchange(connection, false).await;
+                        }
+                    });
+                }
             }
         }
         discovery.advertise_registry_sync(0).await;
@@ -89,7 +110,24 @@ impl RegistrySync {
         mut connection: TransportConnection,
         server: bool,
     ) -> Result<(), String> {
+        let outcome = self.exchange_inner(&mut connection, server).await;
+        // Always send TLS close_notify before dropping the transport so the peer
+        // never observes an unauthenticated rustls UnexpectedEof.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::io::AsyncWriteExt::shutdown(&mut connection.stream),
+        )
+        .await;
+        outcome
+    }
+
+    async fn exchange_inner(
+        &self,
+        connection: &mut TransportConnection,
+        server: bool,
+    ) -> Result<(), String> {
         self.check_access().await?;
+        let binding = connection.channel_binding;
         let stream = &mut connection.stream;
         let local_proof = || async {
             self.check_access().await?;
@@ -97,7 +135,7 @@ impl RegistrySync {
             Ok::<_, String>(TransferMessage::RegistrySyncProof {
                 verifying_key_b64: store.device_verifying_key_b64()?,
                 signature: store
-                    .sign_registry_sync(&proof_message(&connection.channel_binding, server))?,
+                    .sign_registry_sync(&proof_message(&binding, server))?,
             })
         };
 
@@ -114,7 +152,7 @@ impl RegistrySync {
         self.check_access().await?;
         self.trust_store.lock().await.verify_registry_sync(
             &verifying_key_b64,
-            &proof_message(&connection.channel_binding, !server),
+            &proof_message(&binding, !server),
             &signature,
         )?;
         if !server {
@@ -126,7 +164,7 @@ impl RegistrySync {
             let store = self.trust_store.lock().await;
             store.verify_registry_sync(
                 &verifying_key_b64,
-                &proof_message(&connection.channel_binding, !server),
+                &proof_message(&binding, !server),
                 &signature,
             )?;
             store.export_for_sync()?
@@ -157,7 +195,7 @@ impl RegistrySync {
                 .await?;
         }
         if let Some(runtime)=&self.content {
-            let result=super::content_sync::exchange(runtime,&self.trust_store,&verifying_key_b64,stream,&connection.channel_binding,server).await;
+            let result=super::content_sync::exchange(runtime,&self.trust_store,&verifying_key_b64,stream,&binding,server).await;
             if runtime.check().await.is_ok(){
                 if let Some(db)=runtime.db.lock().await.as_ref(){
                     let (success,error)=match &result{Ok(true)=>(Some(chrono::Utc::now().to_rfc3339()),None),Ok(false)=>(None,Some("Contenu non autorisé des deux côtés".into())),Err(e)=>(None,Some(e.clone()))};

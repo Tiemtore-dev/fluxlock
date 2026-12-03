@@ -227,7 +227,7 @@ jobs:
           python_bin="${{ runner.os == 'Windows' && 'python' || 'python3' }}"
           cli_args=()
           if [[ "${{ matrix.platform }}" == "macos-latest" ]]; then
-            cli_args+=(--binary "tauri-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/FluXlock.app/Contents/MacOS/securevault-cli")
+            cli_args+=(--binary "tauri-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/FluXlock.app/Contents/MacOS/fluxlock")
           fi
           "$python_bin" scripts/package-cli-release.py --target "${{ matrix.target }}" --output cli-release "${cli_args[@]}"
 

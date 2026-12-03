@@ -60,8 +60,9 @@ test('exact origin matching: IDNA, ports, subdomains and ambiguous inputs', () =
   for (const bad of ['https://user@paypal.com', 'https://paypal.com.', 'https://paypal.com\\@evil.test', 'data:text/html,x']) assert.throws(() => canonicalOrigin(bad))
 })
 test('packaged manifest has minimal permissions, deterministic key and no page-facing bridge', async () => {
+  const packageInfo = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   const manifest = JSON.parse(await readFile(new URL('../dist/manifest.json', import.meta.url), 'utf8'))
-  assert.equal(manifest.version, '0.6.0')
+  assert.equal(manifest.version, packageInfo.version)
   assert.deepEqual(
     manifest.permissions.slice().sort(),
     ['activeTab', 'alarms', 'contextMenus', 'nativeMessaging', 'scripting', 'sidePanel', 'storage', 'webAuthenticationProxy'].sort(),
@@ -78,7 +79,7 @@ test('packaged manifest has minimal permissions, deterministic key and no page-f
   assert.equal(extensionId, 'oifhfkkohaimodaedcjbnfbamhgocndg')
 
   const ffManifest = JSON.parse(await readFile(new URL('../dist-firefox/manifest.json', import.meta.url), 'utf8'))
-  assert.equal(ffManifest.version, '0.6.0')
+  assert.equal(ffManifest.version, packageInfo.version)
   assert.equal(ffManifest.browser_specific_settings.gecko.id, 'fluxlock-autofill@fluxlock.local')
   assert.deepEqual(ffManifest.permissions.slice().sort(), ['activeTab', 'alarms', 'contextMenus', 'nativeMessaging', 'scripting', 'storage'].sort())
   assert.equal(ffManifest.host_permissions, undefined)

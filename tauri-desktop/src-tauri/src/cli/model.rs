@@ -171,6 +171,11 @@ pub enum Action {
     },
 }
 impl Action {
+    /// These operations use the process identity even with a locked vault.
+    pub(super) fn host_channel(&self) -> bool {
+        matches!(self, Self::Vaults | Self::Status | Self::SelectVault { .. } | Self::Lock
+            | Self::BackupInspect { .. } | Self::CreateVault { .. })
+    }
     pub(super) fn requires_service_password(&self) -> bool {
         matches!(
             self,

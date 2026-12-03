@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Package the standalone securevault-cli binary for GUI-less installation."""
+"""Package the standalone fluxlock binary for GUI-less installation."""
+from __future__ import annotations
 import argparse
 import importlib.util
 from pathlib import Path
@@ -22,9 +23,9 @@ def load_module(name: str, relative_path: str):
     return module
 
 
-INSTALLATION_GUIDE = """# CLI autonome FluXlock (`securevault-cli`)
+INSTALLATION_GUIDE = """# CLI autonome FluXlock (`fluxlock`)
 
-Cette archive installe `securevault-cli` **sans nécessiter l’application graphique FluXlock**.
+Cette archive installe `fluxlock` et son alias `fl` **sans nécessiter l’application graphique FluXlock**.
 Elle utilise exactement le même format de coffre chiffré SQLite/Argon2id/AES-256-GCM/SENC v2
 que l’application Desktop et s’y connecte automatiquement par mTLS 1.3 post-quantique si
 l’application graphique est installée ultérieurement sur le même compte.
@@ -45,22 +46,30 @@ Ajoutez `--replace` uniquement pour remplacer un binaire différent déjà prés
 
 ## 2. Utilisation autonome sans interface graphique
 
+Les réponses sont lisibles en texte par défaut. Pour vos scripts, ajoutez `--json` :
+
+    fluxlock --json status
+    fl vault list
+
+`rpc` conserve toujours le protocole JSON. Les erreurs en texte vont vers stderr.
+Les secrets exigent toujours les commandes de révélation ou d’export explicites.
+
 Créer un coffre chiffré local :
 
-    securevault-cli vault create --name "Serveur" --username "ops" --email "ops@example.org"
+    fluxlock vault create --name "Serveur" --username "ops" --email "ops@example.org"
 
 Chiffrer ou exporter des fichiers volumineux en streaming (sans limite de 32 Mio) :
 
-    securevault-cli file add ./archive.tar.zst
-    securevault-cli file export 1 --output ./archive-restored.tar.zst
+    fluxlock file add ./archive.tar.zst
+    fluxlock file export 1 --output ./archive-restored.tar.zst
 
 Ouvrir une session locale bornée en mémoire (mTLS 1.3 `X25519MLKEM768`, aucun secret sur disque) :
 
-    securevault-cli serve --unlock --ttl 600
+    fluxlock serve --unlock --ttl 600
 
 Ou démarrer directement l’agent SSH Personnel en une seule commande au premier plan :
 
-    securevault-cli ssh start --foreground --ids 1 --ttl 300 --max-signatures 5 --purpose both
+    fluxlock ssh start --foreground --ids 1 --ttl 300 --max-signatures 5 --purpose both
 """
 
 
@@ -83,7 +92,7 @@ def package_cli(target: str, output_dir: Path, binary_override: Path | None = No
     installer = load_module('install_cli', 'scripts/install-cli.py')
     app_version = release_meta.metadata(ROOT)['version']
 
-    binary_name = 'securevault-cli.exe' if 'windows' in target else 'securevault-cli'
+    binary_name = 'fluxlock.exe' if 'windows' in target else 'fluxlock'
     source = (
         binary_override
         if binary_override is not None
@@ -108,7 +117,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--target', choices=TARGETS, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--binary', type=Path, help='Optional explicit path to compiled/signed securevault-cli')
+    parser.add_argument('--binary', type=Path, help='Optional explicit path to compiled/signed fluxlock')
     args = parser.parse_args()
     try:
         archive = package_cli(args.target, args.output, args.binary)

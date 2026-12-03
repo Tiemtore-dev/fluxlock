@@ -9,7 +9,7 @@ export type Preferences = {
 
 export async function preferences(): Promise<Preferences> {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) {
-    return { appearance: 'system', biometric: false, generatorMode: 'symbols', generatorLength: 32 }
+    return { appearance: 'system', biometric: true, generatorMode: 'symbols', generatorLength: 32 }
   }
   const stored = await chrome.storage.local.get('preferences')
   const value = stored?.preferences
@@ -19,7 +19,7 @@ export async function preferences(): Promise<Preferences> {
   const generatorLength = Number.isInteger(rawLen) && rawLen >= 16 && rawLen <= 64 ? rawLen : 32
   return {
     appearance: value?.appearance === 'light' || value?.appearance === 'dark' ? value.appearance : 'system',
-    biometric: value?.biometric === true,
+    biometric: value?.biometric !== false,
     generatorMode: mode,
     generatorLength,
   }

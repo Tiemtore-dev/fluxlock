@@ -37,7 +37,7 @@ class PersonnelPackage(unittest.TestCase):
                                   output=root / 'stage', test_build=True)
         with patch.object(package, 'version', return_value='2.5.0'):
             package.prepare(args)
-        installed = root / 'securevault-cli'
+        installed = root / 'fluxlock'
         installed.write_bytes(cli.read_bytes())
         return argparse.Namespace(prepared=args.output / 'prepared.json', cli=installed,
                                   compiled_cli=cli,

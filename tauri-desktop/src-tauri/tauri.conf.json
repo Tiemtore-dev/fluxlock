@@ -28,8 +28,8 @@
     }
   },
   "productName": "FluXlock",
-  "mainBinaryName": "FluXlock",
-  "version": "2.6.1",
+  "mainBinaryName": "fluxlock-desktop",
+  "version": "2.7.0",
   "identifier": "com.fluxlock.app",
   "plugins": {
     "updater": {

@@ -96,8 +96,8 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = com.fluxlock.app.test
           python3 ../scripts/personnel-package.py verify \
             --prepared "$RUNNER_TEMP/personnel-package/prepared.json" \
-            --compiled-cli "src-tauri/target/${{ matrix.target }}/debug/securevault-cli" \
-            --cli "$app/Contents/MacOS/securevault-cli" --gui "$app/Contents/MacOS/FluXlock" \
+            --compiled-cli "src-tauri/target/${{ matrix.target }}/debug/fluxlock" \
+            --cli "$app/Contents/MacOS/fluxlock" --gui "$app/Contents/MacOS/fluxlock-desktop" \
             --execute --output "$RUNNER_TEMP/personnel-package/verified.json"
           ditto -c -k --keepParent "$app" "FluXlock-Test-${{ matrix.target }}.zip"
       - name: Run the native portable CLI and OpenSSH recipe
@@ -105,9 +105,9 @@ jobs:
         run: |
           python_bin="${{ runner.os == 'Windows' && 'python' || 'python3' }}"
           extension="${{ runner.os == 'Windows' && '.exe' || '' }}"
-          binary="src-tauri/target/${{ matrix.target }}/debug/securevault-cli$extension"
+          binary="src-tauri/target/${{ matrix.target }}/debug/fluxlock$extension"
           if [[ "$RUNNER_OS" == macOS ]]; then
-            binary="src-tauri/target/${{ matrix.target }}/debug/bundle/macos/FluXlock Test.app/Contents/MacOS/securevault-cli"
+            binary="src-tauri/target/${{ matrix.target }}/debug/bundle/macos/FluXlock Test.app/Contents/MacOS/fluxlock"
           fi
           if ! "$python_bin" ../scripts/qualify-personnel-cli.py --binary "$binary" \
             --output "$RUNNER_TEMP/personnel-package/native-cli-recipe.json"; then
@@ -189,6 +189,9 @@ jobs:
       - name: Verify test APK
         run: |
           set -x
+          cat src-tauri/gen/android/app/build/outputs/apk/universal/debug/output-metadata.json || true
+          grep -n applicationIdSuffix src-tauri/gen/android/app/build.gradle.kts || true
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk | head -3 || true
           apks=(src-tauri/gen/android/app/build/outputs/apk/*/debug/*.apk)
           test "${#apks[@]}" -eq 1
           tools="$ANDROID_HOME/build-tools/36.0.0"

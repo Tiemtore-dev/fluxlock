@@ -95,53 +95,70 @@ pub async fn disable_biometric(state: State<'_, AppState>,
 pub async fn biometric_login(state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<LoginResponse, String> {
-    let _lifecycle = state.auth_lifecycle.write().await;
-    crate::vault::check_context(&state, &context, false).await?;
-    crate::vault::require_locked(&state).await?;
     #[cfg(target_os = "android")]
     {
-        let _ = state;
+        let _lifecycle = state.auth_lifecycle.write().await;
+        crate::vault::check_context(&state, &context, false).await?;
+        crate::vault::require_locked(&state).await?;
         Err("Utilisez le capteur biométrique Android.".into())
     }
     #[cfg(not(target_os = "android"))]
     {
+        let response = {
+            let _lifecycle = state.auth_lifecycle.write().await;
+            crate::vault::check_context(&state, &context, false).await?;
+            crate::vault::require_locked(&state).await?;
             let db_guard = state.db.lock().await;
-        let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
-        let user = available_owner(db).await?;
-        let (id, _, key) = biometric::biometric_login(
-            &biometric_dir(&state).await?, &user.username, user.id,
-        )?;
-        finish_biometric_login(&state, db, user, id, SecureKey::new(key)).await
+            let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
+            let user = available_owner(db).await?;
+            let (id, _, key) = biometric::biometric_login(
+                &biometric_dir(&state).await?, &user.username, user.id,
+            )?;
+            finish_biometric_login(&state, db, user, id, SecureKey::new(key)).await?
+        };
+        if response.success {
+            crate::sync_commands::resume_sync_after_unlock(&state).await;
+        }
+        Ok(response)
     }
 }
 
 /// Sur Android, le CryptoObject du BiometricPrompt déchiffre la clé enrôlée.
+/// Le backend vérifie qu'elle correspond au coffre sélectionné.
 #[tauri::command]
 pub async fn biometric_login_with_key(
     key_b64: String,
     state: State<'_, AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<LoginResponse, String> {
-    let _lifecycle = state.auth_lifecycle.write().await;
-    crate::vault::check_context(&state, &context, false).await?;
-    crate::vault::require_locked(&state).await?;
     #[cfg(not(target_os = "android"))]
     {
         let _key = zeroize::Zeroizing::new(key_b64);
+        let _lifecycle = state.auth_lifecycle.write().await;
+        crate::vault::check_context(&state, &context, false).await?;
+        crate::vault::require_locked(&state).await?;
         Err("Cette commande est réservée à Android".into())
     }
-
     #[cfg(target_os = "android")]
     {
-        let key_b64 = zeroize::Zeroizing::new(key_b64);
-        if key_b64.len() != 44 {
-            return Err("Clé biométrique invalide".into());
+        let response = {
+            let _lifecycle = state.auth_lifecycle.write().await;
+            crate::vault::check_context(&state, &context, false).await?;
+            crate::vault::require_locked(&state).await?;
+            let key_b64 = zeroize::Zeroizing::new(key_b64);
+            if key_b64.len() != 44 {
+                return Err("Clé biométrique invalide".into());
+            }
+            let db_guard = state.db.lock().await;
+            let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
+            let user = available_owner(db).await?;
+            let (id, _, key) = biometric::biometric_login_with_key(&biometric_dir(&state).await?, &user.username, &key_b64)?;
+            finish_biometric_login(&state, db, user, id, SecureKey::new(key)).await?
+        };
+        if response.success {
+            crate::sync_commands::resume_sync_after_unlock(&state).await;
         }
-        let db_guard = state.db.lock().await;
-        let db = db_guard.as_ref().ok_or("Base de données non initialisée")?;
-        let user = available_owner(db).await?;
-        let (id, _, key) = biometric::biometric_login_with_key(&biometric_dir(&state).await?, &user.username, &key_b64)?;
-        finish_biometric_login(&state, db, user, id, SecureKey::new(key)).await
+        Ok(response)
     }
 }
 

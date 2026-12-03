@@ -104,3 +104,35 @@ cargo test --locked --manifest-path rust-crypto-core/Cargo.toml
 ## Licence
 
 FluXlock est conçu par [Tiemtore Fahim](https://github.com/Tiemtore-dev) et distribué sous [licence MIT](LICENSE).
+
+
+## CLI Personnel
+
+La commande terminal est `fluxlock`, avec l’alias `fl` installé par l’application
+ou par `python3 install-cli.py --install` depuis une archive CLI autonome.
+Les réponses sont présentées en texte lisible par défaut :
+
+```sh
+fluxlock vault list
+fl status
+fluxlock item list passwords
+fluxlock item get passwords 1 --reveal
+```
+
+Les scripts doivent demander explicitement `--json`, même lorsque stdout est
+redirigé. L’enveloppe JSON et les codes de sortie restent stables ; `rpc` produit
+toujours du JSON. En texte, les erreurs sont écrites sur stderr. Les caractères
+de contrôle contenus dans les données sont échappés pour protéger le terminal.
+Les règles de révélation et d’authentification restent celles des services natifs.
+
+```sh
+fluxlock --json status
+fluxlock completion bash  # également zsh et fish ; couvre fluxlock et fl
+```
+
+Le lanceur interne de l’application graphique s’appelle `fluxlock-desktop` ;
+le produit reste FluXlock. Pour compiler la console depuis les sources :
+`cargo build --locked --bin fluxlock --manifest-path tauri-desktop/src-tauri/Cargo.toml`.
+Les deux installateurs refusent de remplacer une commande `fl` différente sans
+remplacement explicite. Les anciennes installations `securevault-cli` ne sont
+pas supprimées automatiquement.

@@ -1,0 +1,50 @@
+{
+  "date": "2026-12-03",
+  "result": "PASS",
+  "fixtures_only": true,
+  "rust": {
+    "passed": 334,
+    "failed": 0,
+    "ignored": 4,
+    "command": "RUST_MIN_STACK=16777216 cargo test --locked --manifest-path tauri-desktop/src-tauri/Cargo.toml --lib"
+  },
+  "extension": {
+    "passed": 22,
+    "failed": 0,
+    "commands": [
+      "npm run build --prefix browser-extension",
+      "cargo build --locked --manifest-path autofill-protocol/Cargo.toml --example interop",
+      "npm test --prefix browser-extension"
+    ]
+  },
+  "desktop_build": "npm run build --prefix tauri-desktop",
+  "native_build": "cargo build --locked --manifest-path tauri-desktop/src-tauri/Cargo.toml --bins",
+  "cli_qualification": {
+    "result": "PASS",
+    "checks": 61,
+    "command": "python3 scripts/qualify-personnel-cli.py --binary tauri-desktop/src-tauri/target/debug/securevault-cli --output <new-output.json>"
+  },
+  "source_sha256": {
+    "tauri-desktop/src-tauri/src/main.rs": "8e5eb6cefe9b14ab2207aa0039e28b49fefa7670203252827f7920a0924bd2f4",
+    "tauri-desktop/src-tauri/src/cli/host.rs": "139211f9ca4f7b779d056c8787aa1e919f1cd52fe163cf0708950e142f534bbe",
+    "tauri-desktop/src-tauri/src/cli/tls.rs": "d07c86bdc4583c62138a3d25a84b63589a78aecdf223a9cdb9a313ec2b3a9a1b",
+    "tauri-desktop/src-tauri/src/cli/rpc.rs": "0e4dfe3dc4a6800427d766af5b4dd932c499349f55a9be911b7fbce620181c1f",
+    "tauri-desktop/src-tauri/src/cli/program.rs": "82b356e93bc49033775cfb8de97b80985f21621dd3e9ce6a062bcca729c8c1e0",
+    "tauri-desktop/src-tauri/src/sync_commands.rs": "f3b59fcf71b5058e49acb7b90b578898c4543d14277c5d2c40f755dd6b9f8104",
+    "tauri-desktop/src-tauri/src/autofill/mod.rs": "ca4ce29e078b8734cfcddc3b433b6392bc22e009c37f940d3bba65e2ce7ee3c9",
+    "tauri-desktop/src-tauri/src/autofill/ipc.rs": "3fe23f9eb2caef0ea1a077beb3acb1718e3c9ad9fe73747b40599cd11a2bb97d",
+    "scripts/qualify-personnel-cli.py": "49423888c0cd6f8d20657084f9286f207ab9205775600be665fefc65422eb427"
+  },
+  "limits": [
+    "No physical two-device user sync test",
+    "No real Touch ID or Windows Hello verification",
+    "No Windows runtime validation",
+    "Four explicit ignored Rust tests: two memory probes, browser bridge, 10000-operation volume test",
+    "No installed application replacement or publication"
+  ],
+  "artifact_sha256": {
+    "tauri-desktop/src-tauri/target/debug/fluxlock": "69412bb9e2243977fec42a851b51b0438c05387e4d39558e60c8e5f91fcb1498",
+    "tauri-desktop/src-tauri/target/debug/securevault-cli": "2d581553c5add1d5e85e5840e5b3198c501e6cec18febe931bff39e52c9a0a84",
+    "browser-extension/fluxlock-extension.zip": "54b257a8ef00cbb5f7e2e530938654a0b62dd5bb5a0892f74b7606be78de7f9a"
+  }
+}

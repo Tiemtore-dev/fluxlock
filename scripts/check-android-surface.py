@@ -40,7 +40,7 @@ def main():
             parser.error('Invalid or excessive APK member table')
         for member in members:
             name = member.filename
-            if 'securevault-cli' in name:
+            if Path(name).name in {'fluxlock', 'fluxlock.exe', 'fl', 'fl.exe', 'securevault-cli', 'securevault-cli.exe'}:
                 failures.append({'file': name, 'reason': 'CLI executable in Android package'})
             if not (name.startswith('lib/') and name.endswith('.so') or
                     name.startswith('assets/') and name.endswith('.js')):

@@ -1,0 +1,199 @@
+/* Dark appearance only. The light system remains in tokens.css and index.css. */
+.dark {
+  --bg-void: #15191f;
+  --bg-sidebar: #101318;
+  --bg-surface: #1c222a;
+  --bg-elevated: #252d37;
+  --bg-input: #131920;
+  --bg-hover: #29323d;
+  --bg-active: #35404d;
+  --bg-overlay: #080b10cc;
+  --accent: #dbc295;
+  --accent-hover: #ead7b4;
+  --accent-muted: #343129;
+  --accent-text: #e1cda9;
+  --text-primary: #edf0f5;
+  --text-secondary: #c2ccd8;
+  --text-muted: #a0aebe;
+  --text-disabled: #7d8a9a;
+  --text-inverse: #1b2027;
+  --border: #35404d;
+  --border-hover: #758397;
+  --control-border: #758397;
+  --border-focus: #dbc295;
+  --border-error: #ee9b98;
+  --danger: #ffaaa6;
+  --danger-hover: #ffc4bf;
+  --danger-fg: #331819;
+  --danger-muted: #3b2429;
+  --warning: #e9c080;
+  --warning-muted: #3b3021;
+  --success: #9bceae;
+  --success-muted: #20352d;
+  --info: #accbec;
+  --info-muted: #243347;
+  --shadow-sm: 0 2px 4px #080b101a;
+  --shadow-md: 0 12px 32px #080b1033;
+  --shadow-lg: 0 24px 72px #080b1080;
+  --dark-auth-width: 480px;
+  --dark-register-width: 520px;
+}
+
+.dark[data-theme='ocean'] {
+  --accent: #9ac9e3;
+  --accent-hover: #c0e2f3;
+  --accent-text: #bbdef3;
+  --accent-muted: #243442;
+  --border-focus: #9ac9e3;
+}
+.dark[data-theme='amethyst'] {
+  --accent: #c4b5e5;
+  --accent-hover: #ded3f4;
+  --accent-text: #d7c9f1;
+  --accent-muted: #302d41;
+  --border-focus: #c4b5e5;
+}
+.dark[data-theme='sunset'] {
+  --accent: #e5b39b;
+  --accent-hover: #f2d0bd;
+  --accent-text: #f0c5af;
+  --accent-muted: #3c2e2b;
+  --border-focus: #e5b39b;
+}
+
+/* Navigation has its own quiet surface; selection stays distinct on hover. */
+.dark .vault-sidebar { background: var(--bg-sidebar); }
+.dark .vault-brand { letter-spacing: -.025em; }
+.dark .vault-nav-group > p { font-weight: 600; }
+.dark .vault-nav-item { border: 1px solid transparent; }
+.dark .vault-nav-item[aria-current='page'] {
+  background: var(--accent-muted);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.dark .vault-lock-button { border: 1px solid var(--border); background: var(--bg-surface); }
+.dark .vault-lock-button:hover { background: var(--bg-hover); }
+.dark .shell-context strong { color: var(--text-primary); }
+.dark .workspace-header h1 { font-weight: 600; letter-spacing: -.03em; }
+.dark .workspace-header p { line-height: var(--leading-relaxed); }
+
+/* Surfaces and controls share the same graphite scale across every page. */
+.dark .workspace-panel { background: var(--bg-surface); }
+.dark .collection-panel { padding-top: var(--space-6); }
+.dark .ui-button { font-weight: 600; }
+.dark .ui-button-secondary { background: var(--bg-elevated); }
+.dark .ui-button-secondary:hover:enabled { background: var(--bg-hover); }
+.dark .ui-button-primary:active:enabled { background: var(--accent); }
+.dark .ui-button-secondary:active:enabled,
+.dark .ui-button-ghost:active:enabled { background: var(--bg-active); }
+.dark .ui-input-control:focus-within {
+  border-color: var(--border-focus);
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.dark .ui-search {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+}
+.dark .ui-search:focus-within { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+/* SearchBar already provides a named, keyboard-accessible clear button. */
+.dark .ui-search input[type='search']::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; width: 0; height: 0; margin: 0; }
+.dark :is(select,textarea) { border-color: var(--control-border); }
+.dark :is(select,textarea):focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.dark .workspace-field :is(select,input,textarea):focus-visible,
+.dark .notes-select:focus-visible,
+.dark .notes-textarea:focus-visible { border-color: var(--border-focus); }
+.dark .workspace-row-copy strong { font-weight: 600; }
+.dark .workspace-row-copy > .font-mono { color: var(--text-secondary); }
+.dark .workspace-segments { background: var(--bg-input); border: 1px solid var(--border); }
+.dark .workspace-segments button { border: 1px solid transparent; }
+.dark .workspace-segments button[aria-pressed='true'],
+.dark .workspace-segments button[aria-current='page'] {
+  background: var(--accent-muted);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.dark .workspace-segments button:active { background: var(--bg-active); }
+.dark .workspace-empty { padding-block: var(--space-10); }
+.dark .totp-guide,
+.dark .passkeys-help { background: transparent; }
+.dark .notes-open strong { font-weight: 600; }
+.dark .notes-attachment { background: var(--bg-input); }
+.dark .totp-code { color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.dark .verification-code,
+.dark .temporary-code { border: 1px solid var(--accent); }
+.dark .transfer-modes { padding: var(--space-1); width: fit-content; }
+.dark .transfer-select:has(input:checked) { background: var(--accent-muted); }
+.dark .sync-conflict pre { padding: var(--space-4); border-radius: var(--radius-md); background: var(--bg-input); }
+
+/* The overview groups real destinations, with counts kept close to labels. */
+.dark .dashboard-grid { gap: var(--space-6); }
+.dark .dashboard-grid > section {
+  padding: var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+}
+.dark .dashboard-grid h2 { margin-bottom: var(--space-4); color: var(--text-secondary); font-weight: 600; }
+.dark .dashboard-index a { padding-inline: var(--space-2); }
+.dark .dashboard-index li:last-child a { border-bottom: 0; }
+.dark .dashboard-index a > svg:first-child { color: var(--text-secondary); }
+.dark .dashboard-index a:hover > svg:first-child { color: var(--accent-text); }
+.dark .dashboard-index small { color: var(--text-secondary); font-weight: 600; }
+.dark .dashboard-index .dashboard-warning { color: var(--warning); }
+.dark .dashboard-secondary .dashboard-index { border-bottom: 0; }
+
+/* Settings keep their reading order while each group gains a clear boundary. */
+.dark .settings-page .workspace-columns { gap: var(--space-4); }
+.dark .settings-page .workspace-columns > :is(section,form),
+.dark .settings-page .workspace-columns > .developer-disclosure {
+  padding: var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+}
+.dark .settings-nav a { color: var(--text-secondary); }
+.dark .settings-nav a:hover { color: var(--accent-text); }
+.dark .workspace-danger { background: var(--danger-muted); border-color: var(--border-error); }
+.dark .workspace-danger > p { color: var(--danger); }
+
+/* Authentication uses a contained desktop form and an open mobile layout. */
+.dark .auth-page { background: var(--bg-sidebar); }
+.dark .auth-page-inner { width: min(100%,var(--dark-register-width)); }
+.dark .auth-page-login .auth-page-inner { width: min(100%,var(--dark-auth-width)); }
+.dark .auth-unlock {
+  padding: var(--space-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--bg-surface);
+}
+.dark .auth-unlock h1 { font-weight: 600; letter-spacing: -.03em; }
+.dark .auth-caption { color: var(--text-secondary); }
+.dark .auth-biometrics { background: var(--bg-input); border-color: var(--control-border); }
+.dark .auth-biometrics:hover,
+.dark .auth-biometrics[aria-pressed='true'] { background: var(--accent-muted); border-color: var(--accent); }
+.dark .autofill-native { width: 100%; min-height: 100dvh; align-content: start; background: var(--bg-surface); }
+.dark .autofill-native > h1 { padding-bottom: var(--space-5); border-bottom: 1px solid var(--border); }
+.dark .workspace-modal { background: var(--bg-elevated); }
+.dark .modal-header { background: var(--bg-surface); }
+.dark .vault-drawer { background: var(--bg-elevated); }
+
+@media (max-width: 768px) {
+  .dark .vault-mobile-header { background: var(--bg-sidebar); }
+  .dark .vault-tabs { background: var(--bg-sidebar); }
+  .dark .vault-tabs-inner :is(a,button) { font-size: 11px; }
+  .dark .vault-tabs a[aria-current='page'] { font-weight: 600; }
+  .dark .dashboard-grid > section { padding: var(--space-5) var(--space-4); }
+  .dark .collection-panel { padding-top: var(--space-4); }
+  .dark .settings-page .workspace-columns > :is(section,form),
+  .dark .settings-page .workspace-columns > .developer-disclosure { padding: var(--space-5) var(--space-4); }
+  .dark .transfer-modes { width: 100%; }
+  .dark .transfer-modes button { padding-inline: var(--space-1); }
+}
+@media (max-width: 480px) {
+  .dark .auth-page { background: var(--bg-void); }
+  .dark .auth-unlock { padding: 0; border: 0; border-radius: 0; background: transparent; }
+}

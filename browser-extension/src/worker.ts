@@ -319,7 +319,7 @@ function hasCapability(open: Channel, capability: string) {
 }
 
 async function authenticationOptions(open: Channel, allowBiometric = true) {
-  biometricRequest = allowBiometric && (await preferences()).biometric
+  biometricRequest = allowBiometric && (await preferences()).biometric && open.welcome.biometric_available === true
   if (!biometricRequest) return {}
   if (!hasCapability(open, 'biometric_v1')) {
     throw new Error('Mettez à jour FluXlock pour utiliser la biométrie ici, ou choisissez le mot de passe maître.')

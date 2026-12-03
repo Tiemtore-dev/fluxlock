@@ -74,7 +74,7 @@ def prepare(args):
     output = args.output.absolute()
     output.mkdir(mode=0o700, parents=False, exist_ok=False)
     extension = '.exe' if 'windows' in args.target else ''
-    # Tauri discovers src/bin/securevault-cli.rs and bundles that Cargo binary.
+    # Tauri discovers src/bin/fluxlock.rs and bundles that Cargo binary.
     # An additional externalBin would be a second competing source for it.
     config = {'bundle': {'externalBin': []}}
     if args.test_build:
@@ -87,7 +87,7 @@ def prepare(args):
     write_new(output / 'tauri.personnel.json', config)
     receipt = {'format': 2, 'target': args.target, 'version': application_version,
                'mode': 'test' if args.test_build else 'production-candidate',
-               'cli_name': 'securevault-cli' + extension,
+               'cli_name': 'fluxlock' + extension,
                'config_sha256': digest(output / 'tauri.personnel.json')}
     write_new(output / 'prepared.json', receipt)
     print(json.dumps(receipt))
@@ -116,7 +116,7 @@ def verify(args):
             raise ValueError('Native execution requires a matching host; cross-build is not execution')
         child = subprocess.run([str(args.cli.absolute()), '--version'], check=True,
                                capture_output=True, text=True, timeout=30)
-        if child.stdout.strip() != 'securevault-cli ' + receipt['version']:
+        if child.stdout.strip() != 'fluxlock ' + receipt['version']:
             raise ValueError('The installed CLI reports an unexpected name/version')
         # This branch exits before GUI startup and never opens a default vault.
         gui = subprocess.run([str(args.gui.absolute()), '--cli', '--version'],

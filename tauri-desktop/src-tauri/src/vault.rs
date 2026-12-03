@@ -240,7 +240,7 @@ pub(crate) async fn initialize(state: &AppState, root: &Path) -> Result<(), Stri
 
 /// Read-only resolution for the CLI's local TLS trust anchor. No instance lock,
 /// schema migration, key publication, or path supplied by a remote process.
-pub(crate) fn ipc_vault_directory(root: &Path, desired: Option<&str>) -> Result<PathBuf, String> {
+pub(crate) fn ipc_vault_identity(root: &Path, desired: Option<&str>) -> Result<(String, PathBuf), String> {
     use std::io::Read;
     let mut raw = Vec::new();
     crate::backup_stream::open_source(&root.join("vaults.json"))?
@@ -282,7 +282,7 @@ pub(crate) fn ipc_vault_directory(root: &Path, desired: Option<&str>) -> Result<
             return Err("Stockage CLI redirigé refusé".into());
         }
     }
-    Ok(directory)
+    Ok((id.to_owned(), directory))
 }
 
 pub(crate) async fn require_locked(state: &AppState) -> Result<(), String> {

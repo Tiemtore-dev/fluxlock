@@ -160,6 +160,7 @@ async fn real_pq_ipc_authenticates_the_profile_but_never_releases_accounts_befor
         let plain = fluxlock_autofill_protocol::decrypt(&mut channel, &welcome).unwrap();
         let welcome: serde_json::Value = serde_json::from_slice(&plain).unwrap();
         assert_eq!(welcome["state"], "connected");
+        assert_eq!(welcome["biometric_available"], false);
         assert_eq!(
             welcome["capabilities"],
             serde_json::json!([
@@ -1731,4 +1732,34 @@ async fn profile_fill_and_related_origin_authorization_enforce_strict_bindings()
         .find(|c| c.username == "one@example.test")
         .unwrap();
     assert!(exact_one.related_origin.is_none());
+}
+
+#[tokio::test]
+async fn unavailable_biometrics_open_password_fallback_without_ending_browser_request() {
+    let f = fixture().await;
+    let state = f.app.state::<AppState>();
+    let label = {
+        let mut pending = state.autofill.pending.lock().await;
+        let p = pending.as_mut().unwrap();
+        p.authenticated = false;
+        p.key.take();
+        p.accepted = false;
+        p.window.clone()
+    };
+    state.autofill.busy.store(false, Ordering::SeqCst);
+    // This synthetic vault has no enrollment: verification fails before any OS dialog.
+    begin_authentication(f.app.handle(), &label, &f.request, true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if f.app.get_webview_window(&label).is_some() { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    let (mut client, mut server) = channel();
+    let response = call(&f, serde_json::json!({"op":"status","request_id":f.request}), &mut client, &mut server).await.unwrap();
+    assert_eq!(response["state"], "auth_required");
+    let pending = state.autofill.pending.lock().await;
+    let p = pending.as_ref().unwrap();
+    assert!(!p.authenticated && !p.verifying && p.key.is_none());
+    assert!(p.auth_error.is_none());
 }

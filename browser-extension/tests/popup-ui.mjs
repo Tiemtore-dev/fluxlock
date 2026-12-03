@@ -67,7 +67,12 @@ try {
           dimensions.push({ scheme, state, width: size.width, height: size.height })
           assert.equal(size.width, 520)
           assert.ok(size.height <= 500, `${state}: popup too tall (${size.height})`)
-          if (state === 'idle') assert.ok(size.height <= 340, `idle: ${size.height}`)
+          if (state === 'idle') {
+            // Biometrics are enabled by default and add an explicit password
+            // alternative. Keep that fallback visible within a compact popup.
+            assert.equal(await page.locator('#start-password').isVisible(), true)
+            assert.ok(size.height <= 380, `idle: ${size.height}`)
+          }
         }
       }
     }

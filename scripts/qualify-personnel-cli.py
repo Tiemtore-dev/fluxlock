@@ -82,6 +82,42 @@ def main():
                               {'title': 'Platform', 'password': 'synthetic item only'}))
             listing = cli(['item', 'list', 'passwords'])
             check('synthetic item only' not in json.dumps(listing), 'list does not reveal password')
+            attack_title = 'Terminal fixture\x1b]52;c;fixture\x07\u202e\nforged'
+            cli(['item', 'create', 'passwords'], {'title': attack_title, 'password': 'synthetic item only'})
+
+            def human(words, master=password):
+                process = subprocess.run(
+                    [str(binary), '--root', str(root), '--password-stdin'] + words,
+                    input=master + '\n', capture_output=True, text=True, cwd=base,
+                    env=environment, timeout=90)
+                check(password not in process.stdout + process.stderr, 'master absent from human output')
+                return process
+
+            readable = human(['item', 'list', 'passwords'])
+            check(readable.returncode == 0 and 'Titre : ' in readable.stdout
+                  and 'Identifiant : ' in readable.stdout and '"ok"' not in readable.stdout,
+                  'redirected output is readable text by default')
+            check('synthetic item only' not in readable.stdout + readable.stderr,
+                  'human listing never reveals passwords')
+            check('\x1b' not in readable.stdout and '\u202e' not in readable.stdout
+                  and '\\u{1b}' in readable.stdout and '\\nforged' in readable.stdout,
+                  'real vault data cannot inject terminal control or forged lines')
+            private = human(['item', 'get', 'passwords', str(entry)])
+            check(private.returncode == 0 and 'synthetic item only' not in private.stdout,
+                  'human get keeps sensitive fields hidden')
+            revealed = human(['item', 'get', 'passwords', str(entry), '--reveal'])
+            check(revealed.returncode == 0 and 'Mot de passe : synthetic item only' in revealed.stdout,
+                  'explicit human reveal returns the authorized secret')
+            rejected = human(['item', 'get', 'passwords', str(entry)], 'incorrect fixture master')
+            check(rejected.returncode != 0 and rejected.stdout == ''
+                  and 'Erreur (' in rejected.stderr and 'incorrect fixture master' not in rejected.stderr,
+                  'human authentication failure uses stderr and preserves failure exit')
+            protocol = subprocess.run([str(binary), '--root', str(root), 'rpc'],
+                input=json.dumps({'version': 1, 'vault': None, 'password': '',
+                                  'action': {'op': 'status'}, 'ttl': 300}),
+                capture_output=True, text=True, cwd=base, env=environment, timeout=90)
+            check(protocol.returncode == 0 and json.loads(protocol.stdout)['ok'],
+                  'rpc remains JSON without requiring the JSON flag')
             note = ident(cli(['item', 'create', 'notes'], {'title': 'Note', 'body': 'synthetic body',
                              'attachment_name': 'fixture.bin',
                              'attachment_data': base64.b64encode(b'synthetic attachment').decode()}))
@@ -151,7 +187,20 @@ def main():
                 tool(verify, agent_env, content.read_text(encoding='utf-8'))
                 tool(verify, agent_env, 'modified content', success=False)
                 cli(['lock'])
-                cli(['item', 'get', 'passwords', str(entry), '--reveal'], success=False)
+                check(cli(['status'])['unlocked_vault_id'] is None, 'lock revokes the hosted session')
+                cli(['vault', 'select', '--vault', vault['id']])
+                check(cli(['item', 'get', 'passwords', str(entry), '--reveal'])['password']
+                      == 'synthetic item only', 'locked service permits password-verified one-shot')
+                check(cli(['status'])['unlocked_vault_id'] is None, 'one-shot leaves the hosted vault locked')
+                refused = subprocess.run(
+                    [str(binary), '--root', str(root), '--json', '--password-stdin',
+                     'item', 'get', 'passwords', str(entry), '--reveal'],
+                    input='incorrect synthetic master\n', capture_output=True, text=True,
+                    cwd=base, env=environment, timeout=90)
+                check(refused.returncode != 0 and not json.loads(refused.stdout)['ok'],
+                      'locked service rejects an incorrect master')
+                check('synthetic item only' not in refused.stdout + refused.stderr,
+                      'incorrect master releases no item secret')
                 (base / 'signed.txt.sig').unlink()
                 tool(sign, agent_env, success=False)
                 if os.name != 'nt':

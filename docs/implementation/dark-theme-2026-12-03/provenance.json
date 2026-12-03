@@ -1,0 +1,17 @@
+{
+  "capture_source": "tauri-desktop/tests/dark-theme-ui.mjs",
+  "data": "fixtures IPC synthétiques, aucun coffre personnel",
+  "runtime": "158.0.8127.92",
+  "scope": "full-theme",
+  "css_sha256": "cd49dc600d3eda26809266ffbb55f8f78b01035cdc11f7ae21433c111da4b890",
+  "screenshots": {
+    "dashboard-1280-dark.png": "1f3ec57f10d5e2ca283b7040ddd47563c113244b4e4f5d295723af7279613e80",
+    "native-review-default-320-dark.png": "ba5b3b3432901c0e2bbf883303536e09a3f3dd2e1a794044b09d4012f490e2fe",
+    "dialog-passwords-create-375-dark.png": "54a8222a656f51c3d7548ed5d5b1cd296db303bccfe8fe49b9a65b3143ea2242",
+    "login-1280-dark.png": "ac3c0860fded423847e73184a533f2238c648da71bc95dc9d7c064df89f03091",
+    "passwords-1280-dark.png": "f22b89ec9bb5c9270b14cfcb341c83b1da222eb50310219c264af421b836b5af",
+    "dashboard-375-dark.png": "747851f59129bf73ca0494f8a614baf94f34adbc7d48dc82b5c2e248ef49107f",
+    "passwords-empty-320-dark.png": "3f128c3baf0d4567088040dc568ad39e075ae9d1a4cd2ce878d27aadffb7246e",
+    "settings-1280-dark.png": "031791fc9026a691dee45f76a22d9b4e70e73f370b121199c5818247b1d8e645"
+  }
+}

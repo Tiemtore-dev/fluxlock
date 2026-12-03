@@ -28,6 +28,12 @@ La version **0.6.0** conserve l’intégralité du modèle cryptographique post-
    - Support WebAuthn `ES256` (`-7`), `EdDSA` (`-8`) et `RS256` (`-257`).
    - Support des formulaires SPA sans attribut `method` (lorsqu’aucune `action` GET n’est définie) et traversée des `ShadowRoot` ouverts.
 
+## Corrections du relais et de la biométrie (2026-12-03)
+
+Le binaire de bureau doit être reconstruit avec l’entrée Native Messaging avant Tauri, puis l’extension rechargée. Sans ce correctif, le lancement du relais peut ouvrir une deuxième instance et afficher « FluXlock utilise déjà ces coffres dans une autre instance ».
+
+La biométrie est proposée par défaut pour un coffre déjà enrôlé, sauf désactivation explicite dans les préférences. L’authentification native reste liée à la demande du navigateur. Le premier appairage, le choix du mot de passe maître et le recours après échec biométrique utilisent la fenêtre native dédiée. Une authentification biométrique réussie ne nécessite pas l’ouverture de cette fenêtre.
+
 ## Construire
 
 Depuis la racine du dépôt :
@@ -56,6 +62,7 @@ python3 scripts/install-browser-host.py --browser firefox --host /chemin/absolu/
 cargo test --locked --manifest-path autofill-protocol/Cargo.toml
 cargo test --locked --manifest-path rust-crypto-core/Cargo.toml
 cargo test --locked --manifest-path native-host/Cargo.toml
+cargo build --locked --manifest-path autofill-protocol/Cargo.toml --example interop
 npm test --prefix browser-extension
 node browser-extension/tests/forms-browser.mjs
 node browser-extension/tests/popup-ui.mjs

@@ -119,9 +119,17 @@ pub enum CliServiceChange {
 
 pub fn cli_binary_name() -> &'static str {
     if cfg!(windows) {
-        "securevault-cli.exe"
+        "fluxlock.exe"
     } else {
-        "securevault-cli"
+        "fluxlock"
+    }
+}
+
+pub fn cli_alias_name() -> &'static str {
+    if cfg!(windows) {
+        "fl.exe"
+    } else {
+        "fl"
     }
 }
 
@@ -242,10 +250,9 @@ fn has_valid_executable_header(path: &Path) -> Result<bool, String> {
 }
 
 pub fn validate_cli_executable(path: &Path) -> Result<PathBuf, String> {
-    let meta =
-        std::fs::symlink_metadata(path).map_err(|_| "Binaire securevault-cli introuvable")?;
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "Binaire fluxlock introuvable")?;
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("Le binaire securevault-cli doit être un fichier exécutable régulier".into());
+        return Err("Le binaire fluxlock doit être un fichier exécutable régulier".into());
     }
     if path.file_name().and_then(|n| n.to_str()) != Some(cli_binary_name()) {
         return Err("Nom du binaire CLI inattendu".into());
@@ -260,7 +267,7 @@ pub fn validate_cli_executable(path: &Path) -> Result<PathBuf, String> {
         }
     }
     if !has_valid_executable_header(path)? {
-        return Err("Format d’exécutable natif securevault-cli invalide".into());
+        return Err("Format d’exécutable natif fluxlock invalide".into());
     }
     path.canonicalize()
         .map_err(|_| "Chemin canonique du binaire CLI inaccessible".into())
@@ -301,7 +308,9 @@ fn ensure_safe_dir_step(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err("Le répertoire d’installation CLI ne peut pas être un lien symbolique".into());
+                return Err(
+                    "Le répertoire d’installation CLI ne peut pas être un lien symbolique".into(),
+                );
             }
             #[cfg(unix)]
             {
@@ -417,16 +426,8 @@ fn is_fluxlock_managed_install(dest: &Path, bundled: Option<&Path>) -> Result<bo
             return Ok(true);
         }
     }
-    if meta.file_type().is_symlink() {
-        let target = std::fs::read_link(dest)
-            .map_err(|_| "Cible du lien symbolique CLI illisible".to_string())?;
-        let text = target.to_string_lossy();
-        if target.file_name().and_then(|n| n.to_str()) == Some(cli_binary_name())
-            && (text.contains("FluXlock") || text.contains("fluxlock"))
-        {
-            return Ok(true);
-        }
-    }
+    // A recognizable filename is not proof of ownership. This also protects
+    // an unrelated fl symlink targeting a file that happens to be named fluxlock.
     Ok(false)
 }
 
@@ -437,7 +438,34 @@ pub fn install_cli_binary_into(
 ) -> Result<PathBuf, String> {
     let canonical_source = validate_cli_executable(source)?;
     ensure_safe_install_dir(bin_dir)?;
-    let dest = bin_dir.join(cli_binary_name());
+    // Check BOTH names before publishing either. Never overwrite a foreign fl
+    // merely because the primary command was absent or already up to date.
+    for name in [cli_binary_name(), cli_alias_name()] {
+        let dest = bin_dir.join(name);
+        match std::fs::symlink_metadata(&dest) {
+            Ok(meta) => {
+                if meta.is_dir() || (!replace && !install_matches_source(&dest, &canonical_source))
+                {
+                    return Err(format!(
+                        "Emplacement {name} occupé ; examinez-le avant remplacement"
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("Emplacement du CLI inaccessible".into()),
+        }
+    }
+    install_cli_entry(&canonical_source, bin_dir, cli_alias_name(), replace)?;
+    install_cli_entry(&canonical_source, bin_dir, cli_binary_name(), replace)
+}
+
+fn install_cli_entry(
+    canonical_source: &Path,
+    bin_dir: &Path,
+    name: &str,
+    replace: bool,
+) -> Result<PathBuf, String> {
+    let dest = bin_dir.join(name);
     if let Ok(meta) = std::fs::symlink_metadata(&dest) {
         if meta.is_dir() {
             return Err("Un répertoire occupe déjà l’emplacement du binaire CLI".into());
@@ -449,18 +477,14 @@ pub fn install_cli_binary_into(
         }
     }
 
-    let staged = bin_dir.join(format!(
-        ".{}.stage-{}",
-        cli_binary_name(),
-        random_stage_suffix()
-    ));
+    let staged = bin_dir.join(format!(".{}.stage-{}", name, random_stage_suffix()));
     let stage_res = (|| -> Result<(), String> {
         #[cfg(unix)]
         if !source_is_ephemeral_mount(&canonical_source) {
             std::os::unix::fs::symlink(&canonical_source, &staged)
-                .map_err(|_| "Création du lien symbolique securevault-cli impossible".to_string())?;
+                .map_err(|_| "Création du lien symbolique fluxlock impossible".to_string())?;
             return std::fs::rename(&staged, &dest)
-                .map_err(|_| "Activation du lien securevault-cli impossible".to_string());
+                .map_err(|_| "Activation du lien fluxlock impossible".to_string());
         }
 
         let mut reader = crate::backup_stream::open_source(&canonical_source)?;
@@ -482,10 +506,10 @@ pub fn install_cli_binary_into(
             .map_err(|_| "Création temporaire du binaire CLI impossible".to_string())?;
         std::io::copy(&mut reader, &mut writer)
             .and_then(|_| writer.sync_all())
-            .map_err(|_| "Copie du binaire securevault-cli impossible".to_string())?;
+            .map_err(|_| "Copie du binaire fluxlock impossible".to_string())?;
         drop(writer);
         std::fs::rename(&staged, &dest)
-            .map_err(|_| "Installation atomique de securevault-cli impossible".to_string())
+            .map_err(|_| "Installation atomique de fluxlock impossible".to_string())
     })();
     if stage_res.is_err() {
         let _ = std::fs::remove_file(&staged);
@@ -502,7 +526,28 @@ pub fn uninstall_cli_binary_from(
         return Ok(());
     }
     ensure_safe_dir_step(bin_dir)?;
-    let dest = bin_dir.join(cli_binary_name());
+    // Preflight both entries before removing either one.
+    for name in [cli_alias_name(), cli_binary_name()] {
+        let dest = bin_dir.join(name);
+        match std::fs::symlink_metadata(&dest) {
+            Ok(_) => {
+                if !is_fluxlock_managed_install(&dest, expected_source)? {
+                    return Err(format!(
+                        "Le fichier {name} provient d’une installation externe ; retrait refusé"
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("Emplacement du CLI inaccessible".into()),
+        }
+    }
+    for name in [cli_alias_name(), cli_binary_name()] {
+        uninstall_cli_entry(expected_source, &bin_dir.join(name))?;
+    }
+    Ok(())
+}
+
+fn uninstall_cli_entry(expected_source: Option<&Path>, dest: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(&dest) {
         Ok(_) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -510,12 +555,11 @@ pub fn uninstall_cli_binary_from(
     }
     if !is_fluxlock_managed_install(&dest, expected_source)? {
         return Err(
-            "Ce fichier securevault-cli provient d’une installation externe ; supprimez-le manuellement ou utilisez l’installeur autonome"
+            "Ce fichier fluxlock provient d’une installation externe ; supprimez-le manuellement ou utilisez l’installeur autonome"
                 .into(),
         );
     }
-    std::fs::remove_file(&dest)
-        .map_err(|_| "Suppression de la commande securevault-cli impossible".into())
+    std::fs::remove_file(&dest).map_err(|_| "Suppression de la commande fluxlock impossible".into())
 }
 
 pub fn is_dir_in_path(bin_dir: &Path) -> bool {
@@ -589,9 +633,15 @@ impl Controller {
         let (install_path, command_installed, install_matches_bundle, in_path, path_hint) =
             if let Some(dir) = bin_dir {
                 let dest = dir.join(cli_binary_name());
-                let exists = std::fs::symlink_metadata(&dest)
-                    .is_ok_and(|m| m.is_file() || (m.file_type().is_symlink() && dest.exists()));
-                let matches = bundled.is_some_and(|src| install_matches_source(&dest, src));
+                let alias = dir.join(cli_alias_name());
+                let exists = [&dest, &alias].iter().any(|entry| {
+                    std::fs::symlink_metadata(entry).is_ok_and(|m| {
+                        m.is_file() || (m.file_type().is_symlink() && entry.exists())
+                    })
+                });
+                let matches = bundled.is_some_and(|src| {
+                    install_matches_source(&dest, src) && install_matches_source(&alias, src)
+                });
                 let listed = is_dir_in_path(dir);
                 (
                     Some(dest.to_string_lossy().into_owned()),
@@ -813,13 +863,15 @@ pub async fn cli_service_change(
         }
         CliServiceChange::InstallCommand { replace } => {
             let source = resolve_bundled_cli_binary().ok_or_else(|| {
-                "Le binaire compagnon securevault-cli n’est pas présent dans ce paquet applicatif ; compilez-le ou utilisez l’archive CLI autonome"
+                "Le binaire compagnon fluxlock n’est pas présent dans ce paquet applicatif ; compilez-le ou utilisez l’archive CLI autonome"
                     .to_string()
             })?;
             let bin_dir = default_install_dir()?;
-            tokio::task::spawn_blocking(move || install_cli_binary_into(&source, &bin_dir, replace))
-                .await
-                .map_err(|_| "Tâche d’installation du CLI interrompue".to_string())??;
+            tokio::task::spawn_blocking(move || {
+                install_cli_binary_into(&source, &bin_dir, replace)
+            })
+            .await
+            .map_err(|_| "Tâche d’installation du CLI interrompue".to_string())??;
         }
         CliServiceChange::UninstallCommand => {
             let bundled = resolve_bundled_cli_binary();
@@ -858,7 +910,11 @@ mod tests {
         let bytes = {
             let mut b = vec![0u8; 64];
             b[..6].copy_from_slice(b"\x7fELF\x02\x01");
-            let machine: u16 = if cfg!(target_arch = "aarch64") { 183 } else { 62 };
+            let machine: u16 = if cfg!(target_arch = "aarch64") {
+                183
+            } else {
+                62
+            };
             b[18..20].copy_from_slice(&machine.to_le_bytes());
             b
         };
@@ -937,7 +993,12 @@ mod tests {
 
         let source = write_synthetic_cli(&bundle_dir);
         let installed = install_cli_binary_into(&source, &bin_dir, false).unwrap();
+        let alias = bin_dir.join(cli_alias_name());
         assert!(installed.exists());
+        assert!(install_matches_source(
+            &alias,
+            &source.canonicalize().unwrap()
+        ));
         assert!(install_matches_source(
             &installed,
             &source.canonicalize().unwrap()
@@ -950,12 +1011,39 @@ mod tests {
         std::fs::remove_file(&installed).unwrap();
         std::fs::write(&installed, b"foreign binary").unwrap();
         assert!(install_cli_binary_into(&source, &bin_dir, false).is_err());
-        assert!(uninstall_cli_binary_from(Some(&source.canonicalize().unwrap()), &bin_dir).is_err());
+        assert!(
+            uninstall_cli_binary_from(Some(&source.canonicalize().unwrap()), &bin_dir).is_err()
+        );
 
         // Explicit replace=true succeeds, then uninstall succeeds cleanly
         install_cli_binary_into(&source, &bin_dir, true).unwrap();
         uninstall_cli_binary_from(Some(&source.canonicalize().unwrap()), &bin_dir).unwrap();
         assert!(std::fs::symlink_metadata(&installed).is_err());
+        assert!(std::fs::symlink_metadata(&alias).is_err());
+
+        // A foreign alias is checked before the primary is published/deleted.
+        std::fs::write(&alias, b"foreign alias").unwrap();
+        assert!(install_cli_binary_into(&source, &bin_dir, false).is_err());
+        assert!(!installed.exists());
+        install_cli_binary_into(&source, &bin_dir, true).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        std::fs::write(&alias, b"foreign alias").unwrap();
+        assert!(uninstall_cli_binary_from(Some(&source), &bin_dir).is_err());
+        assert!(installed.exists());
+
+        #[cfg(unix)]
+        {
+            let foreign_dir = temp.path().join("foreign-fluxlock");
+            std::fs::create_dir(&foreign_dir).unwrap();
+            let foreign = foreign_dir.join(cli_binary_name());
+            std::fs::write(&foreign, b"foreign application").unwrap();
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(&foreign, &alias).unwrap();
+            assert!(!is_fluxlock_managed_install(&alias, Some(&source)).unwrap());
+            assert!(!is_fluxlock_managed_install(&alias, None).unwrap());
+            assert!(uninstall_cli_binary_from(Some(&source), &bin_dir).is_err());
+            assert!(alias.is_symlink() && installed.exists() && foreign.exists());
+        }
 
         // World-writable binary must be rejected on Unix
         #[cfg(unix)]
