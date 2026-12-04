@@ -7,6 +7,26 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.7.1] - 2026-12-04
+
+### Synchronisation
+
+- Correction des interruptions provoquées par les contrôles périodiques de session et le superviseur du relais : une simple consultation ne demande plus le verrou exclusif qui annulait les échanges. Le verrouillage et l'expiration réels continuent de révoquer la session.
+- Correction d'une inversion de verrous et d'un réveil manuel perdu ; reprise de la synchronisation sans effacement des versions reçues.
+- Jauge circulaire en haut du coffre avec état de synchronisation et compteurs réels ; l'ancienne erreur est masquée pendant la nouvelle tentative.
+- Prise en charge des tailles historiques erronées des documents après validation cryptographique. Outil ponctuel `scripts/repair-legacy-documents.py` pour réparer les métadonnées et les chemins historiques, après authentification, sans modifier le contenu chiffré.
+
+### Extension 0.6.2 et CLI
+
+- Correction de l'erreur Chromium `args[2]: Value is unserializable` lors du remplissage après authentification biométrique ou par mot de passe maître.
+- Affichage des listes CLI sous forme de tableaux, avec libellés français, gestion des largeurs Unicode et neutralisation des caractères de contrôle. Le format explicite `--json` reste disponible pour les scripts.
+
+### Vérifications
+
+- Régressions natives : 355 tests réussis ; échanges physiques Mac/Android répétés avec 374 versions, aucune erreur ni version en attente dans les reçus observés.
+- Tests de remplissage dans un worker Chromium MV3 réel, tests CLI et interface de progression. La validation manuelle du navigateur installé reste à effectuer après mise à jour et redémarrage du relais.
+- Mettre à jour le Mac et le téléphone pour bénéficier des corrections des deux côtés.
+
 ## [2.7.0] - 2026-12-03
 
 ### Interface et CLI
