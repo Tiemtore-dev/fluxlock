@@ -38,6 +38,24 @@ class BiometricBridge(
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val KEY_ALIAS_PREFIX = "fluxlock_bio_"
         private const val GCM_TAG_LENGTH = 128 // bits
+        internal fun prepareDecrypt(context: android.content.Context, account: String): Pair<Cipher, ByteArray> {
+            require(account.length in 1..512)
+            val prefs = context.getSharedPreferences("fluxlock_bio_keys", 0)
+            val iv = Base64.decode(prefs.getString("${account}_iv", null) ?: error("Enrôlement biométrique absent"), Base64.NO_WRAP)
+            val encrypted = Base64.decode(prefs.getString("${account}_data", null) ?: error("Enrôlement biométrique absent"), Base64.NO_WRAP)
+            require(iv.size == 12 && encrypted.size in 16..256)
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val secretKey = keyStore.getKey(KEY_ALIAS_PREFIX + account, null) as? SecretKey ?: error("Clé biométrique absente")
+            val info = javax.crypto.SecretKeyFactory.getInstance(secretKey.algorithm, KEYSTORE_PROVIDER)
+                .getKeySpec(secretKey, android.security.keystore.KeyInfo::class.java) as android.security.keystore.KeyInfo
+            require(info.isInsideSecureHardware && info.isUserAuthenticationRequired && info.isUserAuthenticationRequirementEnforcedBySecureHardware && info.userAuthenticationValidityDurationSeconds <= 0)
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                require(info.userAuthenticationType == KeyProperties.AUTH_BIOMETRIC_STRONG)
+            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_LENGTH, iv))
+            return cipher to encrypted
+        }
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -163,10 +181,10 @@ class BiometricBridge(
                                 .putString("${account}_data", Base64.encodeToString(encryptedBytes, Base64.NO_WRAP))
                                 .apply()
 
-                            Log.d(TAG, "Key stored in Android Keystore (TEE) for account: $account")
+                            Log.d(TAG, "Key stored in Android Keystore")
                             resolveKeystoreCallback(callbackId, true, null, null)
                         } catch (e: Exception) {
-                            Log.e(TAG, "Encryption failed: ${e.message}")
+                            Log.e(TAG, "Biometric envelope encryption failed")
                             resolveKeystoreCallback(callbackId, false, e.message, null)
                         }
                     }
@@ -191,7 +209,7 @@ class BiometricBridge(
 
                 prompt.authenticate(promptInfo, cryptoObject)
             } catch (e: Exception) {
-                Log.e(TAG, "storeKey init failed: ${e.message}")
+                Log.e(TAG, "Biometric envelope initialization failed")
                 resolveKeystoreCallback(callbackId, false, e.message, null)
             }
         }
@@ -219,24 +237,7 @@ class BiometricBridge(
     fun retrieveKey(account: String, callbackId: String) {
         activity.runOnUiThread {
             try {
-                val alias = KEY_ALIAS_PREFIX + account
-                val prefs = activity.getSharedPreferences("fluxlock_bio_keys", 0)
-                val ivB64 = prefs.getString("${account}_iv", null)
-                    ?: throw Exception("No stored key found for account: $account")
-                val dataB64 = prefs.getString("${account}_data", null)
-                    ?: throw Exception("No stored data found for account: $account")
-
-                val iv = Base64.decode(ivB64, Base64.NO_WRAP)
-                val encryptedBytes = Base64.decode(dataB64, Base64.NO_WRAP)
-
-                val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER)
-                keyStore.load(null)
-                val secretKey = keyStore.getKey(alias, null) as? SecretKey
-                    ?: throw Exception("Keystore key not found: $alias")
-
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                val spec = GCMParameterSpec(GCM_TAG_LENGTH, iv)
-                cipher.init(Cipher.DECRYPT_MODE, secretKey, spec)
+                val (cipher, encryptedBytes) = prepareDecrypt(activity, account)
 
                 val cryptoObject = BiometricPrompt.CryptoObject(cipher)
                 val executor = ContextCompat.getMainExecutor(activity)
@@ -251,10 +252,10 @@ class BiometricBridge(
                             val decryptedBytes = authedCipher.doFinal(encryptedBytes)
                             val plainB64 = String(decryptedBytes, Charsets.UTF_8)
 
-                            Log.d(TAG, "Key retrieved from Android Keystore (TEE) for account: $account")
+                            Log.d(TAG, "Key retrieved from Android Keystore")
                             resolveKeystoreCallback(callbackId, true, null, plainB64)
                         } catch (e: Exception) {
-                            Log.e(TAG, "Decryption failed: ${e.message}")
+                            Log.e(TAG, "Biometric envelope decryption failed")
                             resolveKeystoreCallback(callbackId, false, e.message, null)
                         }
                     }
@@ -282,7 +283,7 @@ class BiometricBridge(
                 deleteKey(account)
                 resolveKeystoreCallback(callbackId, false, "Biométrie modifiée. Saisissez le mot de passe maître pour la réactiver.", null)
             } catch (e: Exception) {
-                Log.e(TAG, "retrieveKey init failed: ${e.message}")
+                Log.e(TAG, "Biometric envelope unavailable")
                 resolveKeystoreCallback(callbackId, false, e.message, null)
             }
         }
@@ -305,10 +306,10 @@ class BiometricBridge(
                 .remove("${account}_iv")
                 .remove("${account}_data")
                 .apply()
-            Log.d(TAG, "Key deleted from Android Keystore for account: $account")
+            Log.d(TAG, "Key deleted from Android Keystore")
             true
         } catch (e: Exception) {
-            Log.e(TAG, "deleteKey failed: ${e.message}")
+            Log.e(TAG, "Biometric envelope deletion failed")
             false
         }
     }
@@ -357,11 +358,11 @@ class BiometricBridge(
                 val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
                 keyGenerator.init(builder.build())
                 keyGenerator.generateKey()
-                Log.d(TAG, "AES-256-GCM key generated in StrongBox for alias: $alias")
+                Log.d(TAG, "AES-256-GCM key generated in StrongBox")
                 return
             } catch (e: Exception) {
                 // StrongBox not available on this device, fall back to TEE
-                Log.d(TAG, "StrongBox not available, falling back to TEE: ${e.message}")
+                Log.d(TAG, "StrongBox unavailable")
                 builder.setIsStrongBoxBacked(false)
             }
         }
@@ -369,7 +370,7 @@ class BiometricBridge(
         val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
         keyGenerator.init(builder.build())
         keyGenerator.generateKey()
-        Log.d(TAG, "AES-256-GCM key generated in TEE for alias: $alias")
+        Log.d(TAG, "AES-256-GCM key generated in Android Keystore")
     }
 
     private fun resolveCallback(callbackId: String, success: Boolean, error: String?) {

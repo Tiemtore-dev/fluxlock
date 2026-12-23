@@ -1,3 +1,4 @@
+import { translate } from "../../lib/language"
 import React from 'react'
 
 interface PasswordStrengthProps {
@@ -13,9 +14,9 @@ function calcStrength(pw: string): { score: number; label: string; color: string
   if (/\d/.test(pw)) score++
   if (/[^a-zA-Z0-9]/.test(pw)) score++
 
-  if (score <= 2) return { score, label: 'Faible', color: 'var(--danger)' }
-  if (score <= 4) return { score, label: 'Moyen', color: 'var(--warning)' }
-  return { score, label: 'Fort', color: 'var(--success)' }
+  if (score <= 2) return { score, label: translate("Faible"), color: 'var(--danger)' }
+  if (score <= 4) return { score, label: translate("Moyen"), color: 'var(--warning)' }
+  return { score, label: translate("Fort"), color: 'var(--success)' }
 }
 
 export function PasswordStrength({ password }: PasswordStrengthProps) {

@@ -233,8 +233,20 @@ pub async fn insert(
     {
         return Err("Coffre en lecture seule".into());
     }
+    let mut tx = db.pool.begin().await.map_err(sql)?;
+    let id = insert_in(&mut tx, key, user, request).await?;
+    tx.commit().await.map_err(sql)?;
+    Ok(id)
+}
+
+pub(crate) async fn insert_in(
+    conn: &mut SqliteConnection,
+    key: &SecureKey,
+    user: i64,
+    request: &CreatePasswordRequest,
+) -> Result<i64, String> {
     let totp = totp(request.totp_secret.as_deref())?;
-    let root = migrate(db, key, user).await?;
+    let root = migrate_in(conn, key, user).await?;
     let object = uuid::Uuid::new_v4().to_string();
     let b = Binding {
         vault: &root,
@@ -244,7 +256,7 @@ pub async fn insert(
     };
     let seal = |v: &str, f: &str| b.encrypt(v, f, key).map_err(|_| invalid());
     let optional = |v: Option<&str>, f: &str| v.map(|v| seal(v, f)).transpose();
-    let result=sqlx::query("INSERT INTO passwords(user_id,crypto_id,title,username,password,url,notes,category,totp_secret)VALUES(?,?,?,?,?,?,?,?,?)").bind(user).bind(&object).bind(seal(&request.title,"title")?).bind(optional(request.username.as_deref(),"username")?).bind(seal(&request.password,"password")?).bind(optional(request.url.as_deref(),"url")?).bind(optional(request.notes.as_deref(),"notes")?).bind(optional(request.category.as_deref(),"category")?).bind(optional(totp,"totp_secret")?).execute(&db.pool).await.map_err(sql)?;
+    let result=sqlx::query("INSERT INTO passwords(user_id,crypto_id,title,username,password,url,notes,category,totp_secret)VALUES(?,?,?,?,?,?,?,?,?)").bind(user).bind(&object).bind(seal(&request.title,"title")?).bind(optional(request.username.as_deref(),"username")?).bind(seal(&request.password,"password")?).bind(optional(request.url.as_deref(),"url")?).bind(optional(request.notes.as_deref(),"notes")?).bind(optional(request.category.as_deref(),"category")?).bind(optional(totp,"totp_secret")?).execute(&mut *conn).await.map_err(sql)?;
     Ok(result.last_insert_rowid())
 }
 pub async fn update(
@@ -259,17 +271,69 @@ pub async fn update(
     {
         return Err("Coffre en lecture seule".into());
     }
+    let mut tx = db.pool.begin().await.map_err(sql)?;
+    let changed = update_in(&mut tx, key, user, request).await?;
+    tx.commit().await.map_err(sql)?;
+    Ok(changed)
+}
+
+pub(crate) async fn update_in(
+    conn: &mut SqliteConnection,
+    key: &SecureKey,
+    user: i64,
+    request: &UpdatePasswordRequest,
+) -> Result<bool, String> {
     let totp = totp(request.totp_secret.as_deref())?;
-    let root = migrate(db, key, user).await?;
-    let Some(row) = db.get_password(request.id, user).await.map_err(sql)? else {
+    let root = migrate_in(conn, key, user).await?;
+    let Some(row) = sqlx::query_as::<_, Password>(&format!("SELECT {} FROM passwords WHERE id=? AND user_id=?", crate::database::password_projection()))
+        .bind(request.id).bind(user).fetch_optional(&mut *conn).await.map_err(sql)? else {
         return Ok(false);
     };
+    crate::database::password_bounds(&row).map_err(sql)?;
     let b = binding(&row, &root)?;
     let seal = |v: &str, f: &str| b.encrypt(v, f, key).map_err(|_| invalid());
     let optional = |v: Option<&str>, f: &str| v.map(|v| seal(v, f)).transpose();
-    let result=sqlx::query("UPDATE passwords SET title=?,username=?,password=?,url=?,notes=?,category=?,totp_secret=CASE WHEN ? THEN ? ELSE totp_secret END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?").bind(seal(&request.title,"title")?).bind(optional(request.username.as_deref(),"username")?).bind(seal(&request.password,"password")?).bind(optional(request.url.as_deref(),"url")?).bind(optional(request.notes.as_deref(),"notes")?).bind(optional(request.category.as_deref(),"category")?).bind(request.totp_secret.is_some()).bind(optional(totp,"totp_secret")?).bind(request.id).bind(user).execute(&db.pool).await.map_err(sql)?;
+    let result=sqlx::query("UPDATE passwords SET title=?,username=?,password=?,url=?,notes=?,category=?,totp_secret=CASE WHEN ? THEN ? ELSE totp_secret END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?").bind(seal(&request.title,"title")?).bind(optional(request.username.as_deref(),"username")?).bind(seal(&request.password,"password")?).bind(optional(request.url.as_deref(),"url")?).bind(optional(request.notes.as_deref(),"notes")?).bind(optional(request.category.as_deref(),"category")?).bind(request.totp_secret.is_some()).bind(optional(totp,"totp_secret")?).bind(request.id).bind(user).execute(&mut *conn).await.map_err(sql)?;
     Ok(result.rows_affected() == 1)
 }
+/// One authenticated password replacement. Preserve the previous value in the
+/// same transaction, with its own vault/user/record-bound encryption.
+pub(crate) async fn replace_password_in(
+    conn: &mut SqliteConnection,
+    row: &Password,
+    root: &str,
+    password: &str,
+    key: &SecureKey,
+) -> Result<(), String> {
+    crate::database::password_bounds(row).map_err(sql)?;
+    let previous = Zeroizing::new(decrypt(row, root, "password", &row.password, key)?);
+    if previous.as_str() == password { return Ok(()); }
+    let object = row.crypto_id.as_deref().ok_or_else(invalid)?;
+    let encrypted = binding(row,root)?.encrypt(password,"password",key)?;
+    let history_id=uuid::Uuid::new_v4().to_string();
+    // The history UUID and the original password UUID both enter the authenticated context.
+    let history_field = format!("password_{}", object.replace('-', ""));
+    let history_binding = Binding {
+        vault: root,
+        object: &history_id,
+        user: row.user_id,
+        table: "password_history",
+    };
+    let old_cipher = history_binding.encrypt(&previous, &history_field, key)?;
+    sqlx::query("CREATE TABLE IF NOT EXISTS password_history (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, password_crypto_id TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+        .execute(&mut *conn).await.map_err(sql)?;
+    sqlx::query("CREATE TRIGGER IF NOT EXISTS password_history_delete AFTER DELETE ON passwords BEGIN DELETE FROM password_history WHERE user_id=OLD.user_id AND password_crypto_id=OLD.crypto_id; END")
+        .execute(&mut *conn).await.map_err(sql)?;
+    sqlx::query("INSERT INTO password_history(id,user_id,password_crypto_id,payload) VALUES(?,?,?,?)")
+        .bind(history_id).bind(row.user_id).bind(object).bind(old_cipher).execute(&mut *conn).await.map_err(sql)?;
+    let updated=sqlx::query("UPDATE passwords SET password=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=? AND crypto_id=? AND password=?")
+        .bind(encrypted).bind(row.id).bind(row.user_id).bind(object).bind(&row.password).execute(&mut *conn).await.map_err(sql)?;
+    if updated.rows_affected()!=1 {return Err(invalid());}
+    sqlx::query("DELETE FROM password_history WHERE user_id=? AND password_crypto_id=? AND rowid NOT IN (SELECT rowid FROM password_history WHERE user_id=? AND password_crypto_id=? ORDER BY rowid DESC LIMIT 20)")
+        .bind(row.user_id).bind(object).bind(row.user_id).bind(object).execute(&mut *conn).await.map_err(sql)?;
+    Ok(())
+}
+
 #[cfg(desktop)]
 pub async fn append_authorized_origin(
     db: &Database,

@@ -1,0 +1,2 @@
+Upstream keepass 0.17.0 from https://static.crates.io/crates/keepass/keepass-0.17.0.crate (MIT license).
+FluXlock restricts direct import to KDBX 3/4; the obsolete KDB 1 parser is disabled. Local hardening changes bound input size, AES and Argon2 KDF cost, gzip expansion, XML recursion/event count and cumulative legacy attachment size. Malformed numeric field lengths are rejected, and block streams must terminate correctly. Cryptographic primitives and format decoding remain the upstream implementation.

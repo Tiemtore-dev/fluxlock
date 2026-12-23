@@ -116,8 +116,7 @@ pub struct TotpContinuity {
     vault_id: String,
     origin: String,
     tab_id: i64,
-    secret_uri: Zeroizing<String>,
-    remaining_uses: u8,
+    document_id: String,
     expires: Instant,
 }
 pub struct CardCopyLease {
@@ -126,6 +125,7 @@ pub struct CardCopyLease {
     vault_id: String,
     origin: String,
     tab_id: i64,
+    document_id: String,
     label: Zeroizing<String>,
     cardholder_name: Zeroizing<String>,
     card_number: Zeroizing<String>,
@@ -146,6 +146,8 @@ pub struct Pending {
     expires: Instant,
     target: Option<Target>,
     fingerprint: String,
+    preselected_login: Option<(String, String)>,
+    history_mode: bool,
     browser_confirmed: bool,
     native_confirmed: bool,
     accepted: bool,
@@ -192,7 +194,7 @@ impl Service {
         let now = Instant::now();
         {
             let mut totp = self.totp_continuity.lock().await;
-            if totp.as_ref().is_some_and(|c| now >= c.expires || c.remaining_uses == 0) {
+            if totp.as_ref().is_some_and(|c| now >= c.expires) {
                 totp.take();
             }
         }
@@ -237,7 +239,7 @@ impl Service {
         }
         let mut guard = self.identity.lock().await;
         let mut next = guard.as_ref().ok_or("Passerelle désactivée")?.clone();
-        next.profiles.retain(|profile| profile.public != p.peer);
+        next.profiles.retain(|profile| !(profile.public == p.peer && profile.vault_id == p.vault_id));
         if next.profiles.len() >= 4 {
             return Err("Quatre profils maximum. Révoquez un ancien profil.".into());
         }
@@ -283,6 +285,59 @@ fn stamp(row: &crate::database::Password) -> String {
     }
     hex::encode(hash.finalize())
 }
+fn mapping_reference(vault: &str, peer: &str, id: i64) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"fluxlock/form-mapping/v1\0");
+    hash.update(vault.as_bytes());
+    hash.update(peer.as_bytes());
+    hash.update(id.to_be_bytes());
+    hex::encode(hash.finalize())
+}
+
+fn login_hint(vault: &str, peer: &str, id: i64, stamp: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"fluxlock/login-hint/v1\0");
+    hash.update(vault.as_bytes());
+    hash.update(peer.as_bytes());
+    hash.update(id.to_be_bytes());
+    hash.update(stamp.as_bytes());
+    hex::encode(hash.finalize())
+}
+
+fn mask_login(name: &str) -> String {
+    let (local, domain) = name.split_once('@').map_or((name, None), |(local, domain)| (local, Some(domain)));
+    let chars: Vec<char> = local.chars().collect();
+    let masked = if chars.len() <= 1 { "•••".into() } else if chars.len() <= 4 { format!("{}•••", chars[0]) }
+        else { format!("{}{}•••{}{}", chars[0], chars[1], chars[chars.len()-2], chars[chars.len()-1]) };
+    if let Some(domain) = domain.filter(|d| d.len() <= 80) { format!("{masked}@{domain}") } else { masked }
+}
+
+/// Only masked account labels and opaque, snapshot-bound selectors leave the
+/// vault for preselection. The extension encrypts this bounded local cache.
+async fn known_login_hints(db: &Database, key: &SecureKey, user: i64, vault: &str, peer: &str) -> Result<Vec<serde_json::Value>, String> {
+    let root = crate::password_store::migrate(db, key, user).await?;
+    let rows = db.get_passwords(user).await.map_err(|_| "Identifiants indisponibles")?;
+    if rows.len() > 10_000 { return Ok(Vec::new()); }
+    let mut hints = Vec::new();
+    let mut size = 0;
+    for row in rows {
+        let (Some(url), Some(username)) = (&row.url, &row.username) else { continue; };
+        let url = Zeroizing::new(crate::password_store::decrypt(&row, &root, "url", url, key)?);
+        let username = Zeroizing::new(crate::password_store::decrypt(&row, &root, "username", username, key)?);
+        if username.is_empty() || username.len() > 1024 || username.chars().any(char::is_control) { continue; }
+        let handle = login_hint(vault, peer, row.id, &stamp(&row));
+        let label = mask_login(&username);
+        for origin in origin::all_canonical(&url) {
+            if origin.len() > 512 { continue; }
+            let item = serde_json::json!({"origin":origin,"handle":handle,"label":label,"has_totp":row.totp_secret.as_deref().is_some_and(|s| !s.is_empty())});
+            size += item.to_string().len();
+            if size > 12000 || hints.len() >= 128 { return Ok(hints); }
+            hints.push(item);
+        }
+    }
+    Ok(hints)
+}
+
 async fn candidates(
     db: &Database,
     key: &SecureKey,
@@ -395,19 +450,7 @@ async fn totp_candidates(
     user: i64,
     origin: &str,
 ) -> Result<Vec<Candidate>, String> {
-    let mut exact: Vec<_> = candidates(db, key, user, origin)
-        .await?
-        .into_iter()
-        .filter(|c| c.has_totp)
-        .collect();
-    if exact.is_empty() {
-        exact = related_candidates(db, key, user, origin)
-            .await?
-            .into_iter()
-            .filter(|c| c.has_totp)
-            .collect();
-    }
-    Ok(exact)
+    Ok(candidates(db, key, user, origin).await?.into_iter().filter(|c| c.has_totp).collect())
 }
 fn profile_stamp(row: &crate::database::AutofillProfile) -> String {
     let mut hash = Sha256::new();
@@ -496,36 +539,7 @@ fn generate_current_totp(secret_uri: &str) -> Result<(Zeroizing<String>, u64), S
     Ok((Zeroizing::new(out.code), out.remaining_seconds))
 }
 fn card_stamp(row: &crate::database::PaymentCard) -> String {
-    let mut hash = Sha256::new();
-    hash.update(b"fluxlock/autofill/card/v1\0");
-    hash.update(row.id.to_be_bytes());
-    hash.update(row.user_id.to_be_bytes());
-    // Consent applies to the entire selected snapshot, including its label and
-    // holder. Hash ciphertexts without decrypting additional private fields.
-    for field in [
-        row.crypto_id.as_deref(),
-        Some(row.title.as_str()),
-        Some(row.cardholder_name.as_str()),
-        Some(row.card_number.as_str()),
-        Some(row.brand.as_str()),
-        Some(row.last4.as_str()),
-        Some(row.exp_month.as_str()),
-        Some(row.exp_year.as_str()),
-        Some(row.cvv.as_str()),
-        row.notes.as_deref(),
-        Some(row.created_at.as_str()),
-        Some(row.updated_at.as_str()),
-    ] {
-        match field {
-            Some(value) => {
-                hash.update([1]);
-                hash.update((value.len() as u64).to_be_bytes());
-                hash.update(value.as_bytes());
-            }
-            None => hash.update([0]),
-        }
-    }
-    hex::encode(hash.finalize())
+    hex::encode(crate::card_store::stamp(row))
 }
 async fn card_candidates(
     db: &Database,
@@ -562,12 +576,19 @@ enum Request {
         #[serde(default)]
         browser_name: Option<String>,
     },
-    BrowserInfo { name: String },
+    BrowserInfo { name: String, #[serde(default)] include_login_hints: bool },
     BeginFill {
         target: Target,
         #[serde(default)]
         biometric: bool,
+        #[serde(default)]
+        entry_hint: Option<String>,
+        #[serde(default)]
+        entry_label: Option<String>,
+        #[serde(default)]
+        history_only: bool,
     },
+    ConsumeHistory { request_id: String, target: Target },
     BeginCardFill {
         target: Target,
         #[serde(default)]
@@ -602,8 +623,19 @@ enum Request {
         username: Option<String>,
         selection: String,
     },
+    PasskeyAvailability {
+        target: Target,
+        mode: String,
+        options_json: String,
+        #[serde(default)]
+        manual: bool,
+    },
     BeginPasskey {
         target: Target,
+        #[serde(default)]
+        page: bool,
+        #[serde(default)]
+        manual: bool,
         mode: String,
         options_json: String,
         #[serde(default)]
@@ -710,6 +742,19 @@ fn seal(
         close,
     })
 }
+/// A paired extension may request only a boolean availability result before consent.
+async fn page_passkey_available(state: &AppState, ceremony: &crate::passkey_service::Ceremony) -> Result<bool, String> {
+    let db_guard = state.db.lock().await;
+    let db = db_guard.as_ref().ok_or("Base indisponible")?;
+    let Some(owner) = db.get_vault_owner().await.map_err(|_| "Coffre indisponible")? else { return Ok(false); };
+    let existing = crate::passkey_service::compatible_passkey(db, owner.id, ceremony).await?;
+    if ceremony.mode == "get" || existing { return Ok(existing); }
+    // Existing password origins are encrypted. Only inspect them with a live
+    // session; a locked vault cannot prove that an unindexed site is known.
+    let Ok(key) = crate::get_or_fetch_vault_key(state, owner.id).await else { return Ok(false); };
+    Ok(!candidates(db, &key, owner.id, &ceremony.origin).await?.is_empty())
+}
+
 async fn process<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     connection: &str,
@@ -754,7 +799,7 @@ async fn process<R: tauri::Runtime>(
         }
     }
     match request {
-        Request::BrowserInfo { name } => {
+        Request::BrowserInfo { name, include_login_hints } => {
             let name = browser_name_checked(&name)?;
             let mut guard = service.identity.lock().await;
             let mut next = guard.as_ref().ok_or("Passerelle inactive")?.clone();
@@ -764,10 +809,33 @@ async fn process<R: tauri::Runtime>(
                 identity::save(next.clone()).await?;
                 *guard = Some(next);
             }
-            seal(channel, serde_json::json!({"state":"connected"}), false)
+            drop(guard);
+            let db_guard = state.db.lock().await;
+            let rps: Vec<String> = if let Some(db) = db_guard.as_ref() {
+                if let Some(owner) = db.get_vault_owner().await.map_err(|_| "Coffre indisponible")? {
+                    sqlx::query_scalar("SELECT DISTINCT rp_id FROM passkeys WHERE user_id=? AND substr(private_key,1,11)='v3:passkey:' AND length(rp_id) BETWEEN 1 AND 253 ORDER BY rp_id LIMIT 129")
+                        .bind(owner.id).fetch_all(&db.pool).await.map_err(|_| "Passkeys indisponibles")?
+                } else { Vec::new() }
+            } else { Vec::new() };
+            let rps = if rps.iter().map(|rp| rp.len() + 3).sum::<usize>() > 8000 || rps.len() > 128 { Vec::new() } else { rps };
+            let login_hints = if include_login_hints { if let Some(db) = db_guard.as_ref() {
+                if let Some(owner) = db.get_vault_owner().await.map_err(|_| "Coffre indisponible")? {
+                    if let Ok(key) = crate::get_or_fetch_vault_key(&state, owner.id).await {
+                        known_login_hints(db, &key, owner.id, &vault, peer).await.ok()
+                    } else { None }
+                } else { None }
+            } else { None } } else { None };
+            seal(channel, serde_json::json!({"state":"connected","passkey_rps":rps,"login_hints":login_hints}), false)
         }
-        Request::BeginFill { target, biometric } => {
+        Request::BeginFill { target, biometric, entry_hint, entry_label, history_only } => {
             target.validate()?;
+            let preselected_login = match (entry_hint, entry_label) {
+                (None, None) => None,
+                (Some(hint), Some(label)) if hint.len() == 64 && hint.bytes().all(|b| b.is_ascii_hexdigit())
+                    && label.len() <= 128 && !label.is_empty() && !label.chars().any(char::is_control) => Some((hint, label)),
+                _ => return Err("Choix de compte invalide".into()),
+            };
+            if history_only && preselected_login.is_some() { return Err("Demande d’historique invalide".into()); }
             let mut guard = service.pending.lock().await;
             if guard.is_some() {
                 return Err("Une demande est déjà ouverte".into());
@@ -785,6 +853,8 @@ async fn process<R: tauri::Runtime>(
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
+                preselected_login,
+                history_mode: history_only,
                 browser_confirmed: false,
                 native_confirmed: false,
                 accepted: false,
@@ -833,6 +903,8 @@ async fn process<R: tauri::Runtime>(
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
+                preselected_login: None,
+                history_mode: false,
                 browser_confirmed: false,
                 native_confirmed: false,
                 accepted: false,
@@ -881,6 +953,8 @@ async fn process<R: tauri::Runtime>(
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
+                preselected_login: None,
+                history_mode: false,
                 browser_confirmed: false,
                 native_confirmed: false,
                 accepted: false,
@@ -929,6 +1003,8 @@ async fn process<R: tauri::Runtime>(
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
+                preselected_login: None,
+                history_mode: false,
                 browser_confirmed: false,
                 native_confirmed: false,
                 accepted: false,
@@ -991,6 +1067,8 @@ async fn process<R: tauri::Runtime>(
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
+                preselected_login: None,
+                history_mode: false,
                 browser_confirmed: false,
                 native_confirmed: false,
                 accepted: false,
@@ -1110,15 +1188,30 @@ async fn process<R: tauri::Runtime>(
                 true,
             )
         }
+        Request::PasskeyAvailability { target, mode, options_json, manual } => {
+            target.validate_passkey()?;
+            let ceremony = crate::passkey_service::Ceremony::parse_page(&mode, &options_json, &target.origin)?;
+            let available = (manual && ceremony.mode == "create") || page_passkey_available(&state, &ceremony).await?;
+            seal(channel, serde_json::json!({"state":"passkey_availability","available":available}), false)
+        }
         Request::BeginPasskey {
             target,
+            page,
+            manual,
             mode,
             options_json,
             biometric,
         } => {
             target.validate_passkey()?;
-            let ceremony =
-                crate::passkey_service::Ceremony::parse(&mode, &options_json, &target.origin)?;
+            let ceremony = if page {
+                let ceremony = crate::passkey_service::Ceremony::parse_page(&mode, &options_json, &target.origin)?;
+                if !(manual && ceremony.mode == "create") && !page_passkey_available(&state, &ceremony).await? {
+                    return Err("Aucune passkey ou origine de connexion compatible".into());
+                }
+                ceremony
+            } else {
+                crate::passkey_service::Ceremony::parse(&mode, &options_json, &target.origin)?
+            };
             let mut guard = service.pending.lock().await;
             if guard.is_some() {
                 return Err("Une demande est déjà ouverte".into());
@@ -1136,6 +1229,8 @@ async fn process<R: tauri::Runtime>(
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
+                preselected_login: None,
+                history_mode: false,
                 browser_confirmed: false,
                 native_confirmed: false,
                 accepted: false,
@@ -1197,6 +1292,7 @@ async fn process<R: tauri::Runtime>(
             }
             let mut p = guard.take().ok_or("Demande absente")?;
             drop(guard);
+            let rp_id = p.passkey_request.as_ref().ok_or("Demande absente")?.rp_id.clone();
             let prepared = p.passkey_registration.take().ok_or("Création absente")?;
             let result = async {
                 let db_guard = state.db.lock().await;
@@ -1209,7 +1305,7 @@ async fn process<R: tauri::Runtime>(
             result?;
             seal(
                 channel,
-                serde_json::json!({"state":"passkey_committed","request_id":request_id}),
+                serde_json::json!({"state":"passkey_committed","request_id":request_id,"rp_id":rp_id}),
                 true,
             )
         }
@@ -1314,11 +1410,23 @@ async fn process<R: tauri::Runtime>(
                 false,
             )
         }
+        Request::ConsumeHistory { request_id, target } => {
+            target.validate()?;
+            let mut guard = service.pending.lock().await;
+            let p = owned(&guard, connection, &request_id, &vault)?;
+            if !p.authenticated || !p.history_mode || p.target.as_ref() != Some(&target) {
+                return Err("Historique non autorisé".into());
+            }
+            guard.take();
+            service.busy.store(false, Ordering::SeqCst);
+            seal(channel, serde_json::json!({"state":"history_authorized","request_id":request_id}), true)
+        }
         Request::ListCandidates { request_id, offset } => {
             let guard = service.pending.lock().await;
             let p = owned(&guard, connection, &request_id, &vault)?;
             if !p.authenticated
                 || p.key.is_none()
+                || p.history_mode
                 || p.card_mode
                 || p.totp_mode
                 || p.profile_mode
@@ -1336,6 +1444,9 @@ async fn process<R: tauri::Runtime>(
                 .take(10)
                 .map(|c| {
                     let mut obj = serde_json::json!({"handle":c.handle,"username":c.username});
+                    if p.passkey_request.is_none() && c.related_origin.is_none() {
+                        obj["entry_ref"] = serde_json::json!(mapping_reference(&vault, peer, c.id));
+                    }
                     if c.has_totp {
                         obj["has_totp"] = serde_json::json!(true);
                     }
@@ -1345,9 +1456,15 @@ async fn process<R: tauri::Runtime>(
                     obj
                 })
                 .collect();
+            let login_hints = if offset == 0 && p.passkey_request.is_none() {
+                let db_guard = state.db.lock().await;
+                if let (Some(db), Some(key)) = (db_guard.as_ref(), p.key.as_ref()) {
+                    known_login_hints(db, key, p.user, &vault, peer).await.ok()
+                } else { None }
+            } else { None };
             seal(
                 channel,
-                serde_json::json!({"state":"ready","entries":entries,"total":p.candidates.len()}),
+                serde_json::json!({"state":"ready","entries":entries,"total":p.candidates.len(),"login_hints":login_hints}),
                 false,
             )
         }
@@ -1607,6 +1724,7 @@ async fn process<R: tauri::Runtime>(
                     vault_id: vault.clone(),
                     origin: target.origin.clone(),
                     tab_id: target.tab_id,
+                    document_id: target.document_id.clone(),
                     label: Zeroizing::new(label.clone()),
                     cardholder_name,
                     card_number,
@@ -1652,6 +1770,7 @@ async fn process<R: tauri::Runtime>(
                         && l.vault_id == vault
                         && l.origin == target.origin
                         && l.tab_id == target.tab_id
+                        && l.document_id == target.document_id
                         && Instant::now() < l.expires
                 })
                 .ok_or("Session de copie carte expirée ou invalide")?;
@@ -1816,7 +1935,7 @@ async fn process<R: tauri::Runtime>(
                     && c.vault_id == vault
                     && c.origin == target.origin
                     && c.tab_id == target.tab_id
-                    && c.remaining_uses > 0
+                    && c.document_id == target.document_id
                     && Instant::now() < c.expires
             });
             let expires_in = available
@@ -1832,57 +1951,11 @@ async fn process<R: tauri::Runtime>(
                 true,
             )
         }
-        Request::ConsumeTotpContinuity { target, copy_only } => {
+        Request::ConsumeTotpContinuity { target, copy_only: _ } => {
             target.validate()?;
-            service.expire_leases().await;
-            let mut guard = service.totp_continuity.lock().await;
-            let entry = guard
-                .as_mut()
-                .filter(|c| {
-                    c.peer == peer
-                        && c.vault_id == vault
-                        && c.origin == target.origin
-                        && c.tab_id == target.tab_id
-                        && c.remaining_uses > 0
-                        && Instant::now() < c.expires
-                })
-                .ok_or("Continuité 2FA expirée. Authentifiez-vous à nouveau.")?;
-            entry.remaining_uses = entry.remaining_uses.saturating_sub(1);
-            let (code, remaining_seconds) = generate_current_totp(&entry.secret_uri)?;
-            if entry.remaining_uses == 0 {
-                guard.take();
-            }
-            drop(guard);
-            if copy_only {
-                clipboard::copy_concealed(app, &code, 20)?;
-                return seal(
-                    channel,
-                    serde_json::json!({
-                        "state": "totp_copied",
-                        "wipe_in": 20,
-                        "remaining_seconds": remaining_seconds
-                    }),
-                    true,
-                );
-            }
-            #[derive(Serialize)]
-            struct TotpContinuityReply<'a> {
-                state: &'a str,
-                code: &'a str,
-                remaining_seconds: u64,
-            }
-            let bytes = Zeroizing::new(
-                serde_json::to_vec(&TotpContinuityReply {
-                    state: "fill_totp_once",
-                    code: code.as_str(),
-                    remaining_seconds,
-                })
-                .map_err(|_| "Réponse 2FA invalide")?,
-            );
-            Ok(Reply {
-                frame: fluxlock_autofill_protocol::encrypt(channel, &bytes)?,
-                close: true,
-            })
+            // A login authorization only establishes a possible association.
+            // OTP generation/copy requires the separate authenticated request.
+            Err("Authentifiez-vous pour autoriser cette opération 2FA".into())
         }
         Request::SelectAndFillTotp {
             request_id,
@@ -2110,8 +2183,7 @@ async fn process<R: tauri::Runtime>(
                                 vault_id: vault.clone(),
                                 origin: target.origin.clone(),
                                 tab_id: target.tab_id,
-                                secret_uri,
-                                remaining_uses: 2,
+                                document_id: target.document_id.clone(),
                                 expires: Instant::now() + Duration::from_secs(45),
                             });
                             totp_ready = true;

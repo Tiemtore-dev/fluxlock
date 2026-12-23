@@ -124,6 +124,9 @@ fn decode_fields(
     key: &SecureKey,
     reveal: bool,
 ) -> Result<SecretValue, String> {
+    if table == "vault_folders" {
+        return crate::folder_store::sync_plain(raw, key).map(SecretValue);
+    }
     if table == "secure_notes" {
         return crate::commands::notes::sync_plain(raw, key).map(SecretValue);
     }
@@ -223,6 +226,7 @@ fn decode_fields(
     Ok(result)
 }
 pub(crate) fn validate(table: &str, value: &Value) -> Result<(), String> {
+    if table == "vault_folders" { return crate::folder_store::sync_validate(value); }
     let object = value.as_object().ok_or_else(err)?;
     if object.len() > 20
         || object
@@ -238,6 +242,7 @@ pub(crate) fn validate(table: &str, value: &Value) -> Result<(), String> {
             "mime_type",
             "integrity_hash",
             "blob_sha256",
+            "imported_links",
         ],
         "secure_notes" => vec!["title", "body", "attachment"],
         _ => columns(table)?
@@ -246,7 +251,10 @@ pub(crate) fn validate(table: &str, value: &Value) -> Result<(), String> {
             .filter(|c| *c != "crypto_id" && *c != "last_used_at")
             .collect(),
     };
-    if object.keys().any(|k| !allowed.contains(&k.as_str())) {
+    if let Some(folder) = object.get("folder") {
+        if !folder.is_null() && !folder.as_str().is_some_and(crate::folder_store::valid_folder_uuid) { return Err(err()); }
+    }
+    if object.keys().any(|k| k != "folder" && !allowed.contains(&k.as_str())) {
         return Err(err());
     }
     // Every accepted field of a bound record must actually be encrypted.
@@ -336,6 +344,7 @@ pub(crate) fn validate(table: &str, value: &Value) -> Result<(), String> {
             }
         }
         "secure_files" => {
+            if let Some(links)=value.get("imported_links") {crate::imported_attachments::validate_wire(links)?;}
             if !crate::commands::files::valid_export_name(
                 value["filename"].as_str().ok_or_else(err)?,
             ) || value["file_size"].as_i64().is_none_or(|n| n < 0)

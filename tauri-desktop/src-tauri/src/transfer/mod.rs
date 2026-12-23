@@ -21,6 +21,7 @@ pub mod session;
 pub mod trust_store;
 pub mod reencrypt;
 pub mod commands;
+pub(crate) mod pairing;
 pub mod vault_sync;
 pub(crate) mod registry_sync;
 
@@ -61,6 +62,8 @@ pub enum TransferState {
 /// Info de transfert retournée au frontend
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferInfo {
+    #[serde(default)]
+    pub peer_verifying_key: Option<String>,
     pub transfer_id: String,
     pub state: TransferState,
     pub connection_method: ConnectionMethod,
@@ -75,3 +78,5 @@ pub struct TransferInfo {
 pub const WORMHOLE_TTL_SECS: u64 = 300;
 
 pub(crate) mod content_sync;
+
+pub(crate) mod visual;

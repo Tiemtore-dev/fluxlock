@@ -16,7 +16,7 @@
 use ml_kem::MlKem768;
 use ml_kem::{Kem, Encapsulate, Decapsulate};
 use ml_kem::{KeyExport, TryKeyInit, KeyInit};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::errors::CryptoError;
 
@@ -112,7 +112,7 @@ pub fn generate_recipient_keypair() -> Result<(KemPublicKey, KemPrivateKey), Cry
 pub fn encapsulate(
     recipient_pubkey: &KemPublicKey,
 ) -> Result<(SharedSecret, KemCiphertext), CryptoError> {
-    let (ct, shared_key) = recipient_pubkey.key.encapsulate();
+    let (ct, mut shared_key) = recipient_pubkey.key.encapsulate();
 
     let mut secret_bytes = Zeroizing::new([0u8; 32]);
     let sk_ref: &[u8] = shared_key.as_ref();
@@ -122,6 +122,7 @@ pub fn encapsulate(
         ));
     }
     secret_bytes.copy_from_slice(&sk_ref[..32]);
+    shared_key.zeroize();
 
     Ok((
         SharedSecret {
@@ -145,7 +146,7 @@ pub fn decapsulate(
     privkey: &KemPrivateKey,
     ciphertext: &KemCiphertext,
 ) -> Result<SharedSecret, CryptoError> {
-    let shared_key = privkey
+    let mut shared_key = privkey
         .key()
         .decapsulate_slice(&ciphertext.data)
         .map_err(|_| CryptoError::KeyExchangeError("ML-KEM-768 decapsulation failed".into()))?;
@@ -158,6 +159,7 @@ pub fn decapsulate(
         ));
     }
     secret_bytes.copy_from_slice(&sk_ref[..32]);
+    shared_key.zeroize();
 
     Ok(SharedSecret {
         secret: secret_bytes,

@@ -43,6 +43,20 @@ try {
     cdp.on('Target.receivedMessageFromTarget', receive)
     cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method, params }) }).catch(reject)
   })
+  // The first paint may precede loading preferences and the initial worker reply.
+  const ready = await command('Runtime.evaluate', {
+    expression: `new Promise(resolve => {
+      const deadline = Date.now() + 8000
+      function check() {
+        if (document.body?.dataset.state && document.getElementById('main')?.getAttribute('aria-busy') === 'false') resolve(true)
+        else if (Date.now() >= deadline) resolve(false)
+        else setTimeout(check, 25)
+      }
+      check()
+    })`,
+    awaitPromise: true, returnByValue: true,
+  })
+  assert.equal(ready.result.value, true, 'The toolbar popup must finish initialization')
   const evaluated = await command('Runtime.evaluate', {
     expression: `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve({width: innerWidth, height: innerHeight, contentWidth: document.documentElement.scrollWidth, contentHeight: document.documentElement.scrollHeight, clientWidth: document.documentElement.clientWidth, rootWidth: document.documentElement.getBoundingClientRect().width, state: document.body.dataset.state}))))`,
     awaitPromise: true, returnByValue: true,
@@ -53,8 +67,17 @@ try {
   assert.equal(size.contentWidth, 520, JSON.stringify(size))
   assert.equal(size.clientWidth, 520, JSON.stringify(size))
   assert.ok(size.contentHeight <= size.height + 1, JSON.stringify(size))
-  assert.ok(size.height <= 380, JSON.stringify(size))
-  assert.equal(size.state, 'idle')
+  // The real popup probes the relay at startup. In a fresh profile without
+  // a registered host it shows its actionable error instead of an idle view.
+  assert.ok(['idle', 'error'].includes(size.state), JSON.stringify(size))
+  assert.ok(size.height <= (size.state === 'idle' ? 380 : 500), JSON.stringify(size))
+  if (size.state === 'error') {
+    const error = await command('Runtime.evaluate', {
+      expression: "document.getElementById('error-panel').hidden === false && document.getElementById('error').textContent.trim().length > 0",
+      returnByValue: true,
+    })
+    assert.equal(error.result.value, true, 'The unavailable native relay must be reported visibly')
+  }
   const passwordFallback = await command('Runtime.evaluate', {
     expression: "document.getElementById('start-password').getBoundingClientRect().height > 0",
     returnByValue: true,

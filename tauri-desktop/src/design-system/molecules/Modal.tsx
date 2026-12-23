@@ -1,3 +1,4 @@
+import { translate } from "../../lib/language"
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 
@@ -26,7 +27,7 @@ export function Modal({ open, onClose, title, children, width = 520 }: ModalProp
       {open && <>
         <header className="modal-header">
           <h2 id={headingId}>{title}</h2>
-          <button type="button" className="workspace-close" aria-label="Fermer" onClick={onClose}><X size={20} aria-hidden="true" /></button>
+          <button type="button" className="workspace-close" aria-label={translate("Fermer")} onClick={onClose}><X size={20} aria-hidden="true" /></button>
         </header>
         <div className="modal-body">{children}</div>
       </>}

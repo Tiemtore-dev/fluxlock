@@ -2,16 +2,16 @@ import { Channel, type Message } from './channel.js'
 import { canonicalOrigin } from './origin.js'
 import { PasskeyProxy, type ProxyRequest } from './passkey-proxy.js'
 import { hex } from './noise.js'
-import { resetIdentity } from './identity.js'
-import { documentAction, type DetectedContext, type ProfileData } from './document.js'
+import { automaticAllowed, setAutomaticAllowed, historyForOrigin, historyPassword, rememberHistory, type HistoryItem, accountMappings, saveAccountMapping, loginHints, rememberLoginHints, type LoginHint, passkeyHints, rememberPasskeyHints, resetIdentity } from './identity.js'
+import { documentAction, type DetectedContext, type ProfileData, type MappingRule, type MappingField } from './document.js'
 import { SaveWatch } from './save-watch.js'
 import { preferences, type GeneratorMode } from './preferences.js'
 import { browserName } from './browser.js'
 
 type Target = { origin: string; tab_id: number; frame_id: number; document_id: string; nonce: string }
-type Candidate = { handle: string; username: string; has_totp?: boolean; related_origin?: string }
+type Candidate = { handle: string; username: string; has_totp?: boolean; related_origin?: string; entry_ref?: string }
 type SaveCandidate = { handle: string; title: string; hint: string }
-type TotpContinuityMeta = { origin: string; tabId: number; username: string; expiresAt: number }
+type TotpContinuityMeta = { origin: string; tabId: number; documentId: string; username: string; expiresAt: number }
 type CardCopyMeta = { leaseId: string; target: Target; label: string; hasCvv: boolean; expiresAt: number; lastCopiedField?: string }
 
 const PASSPHRASE_WORDS = [
@@ -47,17 +47,45 @@ let formToken: string | undefined
 let entries: Candidate[] = []
 let total = 0
 let state = 'idle'
-let flowMode: 'login' | 'card' | 'totp' | 'profile' | 'save' | 'passkey' = 'login'
+let flowMode: 'login' | 'card' | 'totp' | 'profile' | 'save' | 'passkey' | 'history' = 'login'
 let cardDelivery: 'direct' | 'iframe' = 'direct'
 let inExtensionSave = false
 let saveReviewUsername = ''
 let saveCandidates: SaveCandidate[] = []
 let totpContinuity: TotpContinuityMeta | undefined
+let totpCopyOnly = false
+let otpBadgeTab: number | undefined
 let cardCopySession: CardCopyMeta | undefined
 let fingerprint = ''
 let biometricRequest = false
 let deadline: ReturnType<typeof setTimeout> | undefined
 let queue: Promise<unknown> = Promise.resolve()
+
+let loginOffer: { target: Target; token: string; choices: LoginHint[]; offset: number } | undefined
+let preselectedLogin: LoginHint | undefined
+let mappingMode = false
+let mappingFallback = false
+let mappingFields: MappingField[] = []
+let mappingAccount: Candidate | undefined
+let activeMapping: MappingRule | undefined
+let historyAccess: { target: Target; expires: number; items: HistoryItem[] } | undefined
+const loginOfferDocuments = new Map<string, number>()
+let lastLoginOffer = 0
+
+type PagePasskeySender = { id?: string; origin?: string; frameId?: number; documentId?: string; documentLifecycle?: string; tab?: { id?: number; incognito?: boolean } }
+type PagePasskey = { id: string; mode: 'get' | 'create'; options: string; conditional: boolean; manual: boolean; target: Target; accepted: boolean; canceled: boolean; respond: (value: unknown) => void }
+let pagePasskey: PagePasskey | undefined
+let manualPasskeyTarget: Target | undefined
+const recentPageRequests = new Map<string, number>()
+let lastPageProbe = 0
+
+function finishPagePasskey(response?: unknown) {
+  const pending = pagePasskey
+  if (!pending) return
+  pagePasskey = undefined
+  void chrome.action?.setBadgeText?.({ tabId: pending.target.tab_id, text: '' }).catch(() => {})
+  pending.respond(response ?? (pending.accepted ? { denied: true } : { fallback: true }))
+}
 
 const proxy = new PasskeyProxy()
 function enqueue(operation: () => Promise<unknown>) {
@@ -85,6 +113,30 @@ proxy.onCanceled = () =>
     }
     state = 'expired'
   })
+
+// Automatic save proposals are informational. Only a subsequent click may
+// start the desktop/authentication. Bound automatic UI per document and time.
+let automaticProposalPopup: { tabId: number; expires: number } | undefined
+let lastSavePopupAt = 0
+const proposedDocuments = new Map<string, number>()
+async function showSaveProposal(sender: { tab?: { id?: number }; documentId?: string }) {
+  if (channel || cardCopySession || typeof chrome.action?.openPopup !== 'function' || !sender.documentId) return
+  const tab = await activeTab(sender.tab?.id).catch(() => undefined)
+  if (!tab || tab.id !== sender.tab?.id) return
+  const now = Date.now(), document = `${tab.id}/${sender.documentId}`
+  for (const [key, expires] of proposedDocuments) if (expires <= now) proposedDocuments.delete(key)
+  if (proposedDocuments.has(document) || proposedDocuments.size >= 64 || now - lastSavePopupAt < 30000) return
+  proposedDocuments.set(document, now + 120000)
+  lastSavePopupAt = now
+  const proposal = { tabId: tab.id, expires: now + 10000 }
+  automaticProposalPopup = proposal
+  try {
+    await chrome.action.openPopup({ windowId: tab.windowId })
+  } catch {
+    // Older browsers and inactive windows still have the proposal badge.
+    if (automaticProposalPopup === proposal) automaticProposalPopup = undefined
+  }
+}
 
 let backgroundPoll = false
 let pollTimer: ReturnType<typeof setInterval> | undefined
@@ -121,6 +173,17 @@ function passkeyOrigin(value: string) {
 }
 
 function purge() {
+  if (loginOffer) void chrome.action?.setBadgeText?.({tabId:loginOffer.target.tab_id,text:''}).catch(() => {})
+  loginOffer = undefined
+  preselectedLogin = undefined
+  mappingMode = false
+  mappingFallback = false
+  mappingFields = []
+  mappingAccount = undefined
+  activeMapping = undefined
+  historyAccess = undefined
+  manualPasskeyTarget = undefined
+  finishPagePasskey()
   clearInterval(pollTimer)
   pollTimer = undefined
   void proxy.stop().catch(() => {})
@@ -135,6 +198,7 @@ function purge() {
   total = 0
   fingerprint = ''
   flowMode = 'login'
+  totpCopyOnly = false
   cardDelivery = 'direct'
   inExtensionSave = false
   saveReviewUsername = ''
@@ -180,9 +244,9 @@ function activeCardCopy(origin?: string, tabId?: number) {
   }
 }
 
-async function getTarget(passkey = false): Promise<Target> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-  if (!tab || typeof tab.id !== 'number' || typeof tab.url !== 'string') throw new Error('Ouvrez une page HTTPS')
+async function getTarget(passkey = false, boundTabId?: number): Promise<Target> {
+  const tab = await activeTab(boundTabId)
+  if (!tab || !tab.active || tab.incognito || typeof tab.id !== 'number' || typeof tab.url !== 'string') throw new Error('Ouvrez une page HTTPS')
   const origin = passkey ? passkeyOrigin(tab.url) : canonicalOrigin(tab.url)
   const results = await chrome.scripting.executeScript({
     target: { tabId: tab.id, frameIds: [0] },
@@ -204,7 +268,7 @@ async function verifyTarget() {
     target: { tabId: target.tab_id, documentIds: [target.document_id] },
     world: 'ISOLATED',
     func: documentAction,
-    args: [target.origin, 'login', null, formToken ?? ''],
+    args: activeMapping ? [target.origin,'mapped_login',null,formToken ?? '',null,activeMapping] : [target.origin, 'login', null, formToken ?? ''],
   })
   const result = results?.[0]
   if (
@@ -217,6 +281,49 @@ async function verifyTarget() {
   }
   formToken = result.result.formToken
   return result.result.mode as 'password' | 'username'
+}
+
+async function verifyMappingDocument(): Promise<MappingField[]> {
+  if (!target) throw new Error('Demande absente')
+  const tab = await chrome.tabs.get(target.tab_id)
+  if (!tab.active || canonicalOrigin(tab.url || '') !== target.origin) throw new Error('Le site a changé')
+  const result = (await chrome.scripting.executeScript({target:{tabId:target.tab_id,documentIds:[target.document_id]},world:'ISOLATED',func:documentAction,args:[target.origin,'mapping_inspect']}))?.[0]
+  if (result?.documentId !== target.document_id || !Array.isArray(result.result?.mappingFields) || !result.result.mappingFields.length) throw new Error('Aucun champ associable dans ce document')
+  return result.result.mappingFields
+}
+
+async function prepareMapping(rule: MappingRule) {
+  if (!target) throw new Error('Demande absente')
+  const tab = await chrome.tabs.get(target.tab_id)
+  if (!tab.active || canonicalOrigin(tab.url || '') !== target.origin) throw new Error('Le site a changé')
+  const result = (await chrome.scripting.executeScript({target:{tabId:target.tab_id,documentIds:[target.document_id]},world:'ISOLATED',func:documentAction,args:[target.origin,'mapped_login',null,'',null,rule]}))?.[0]
+  if (result?.documentId !== target.document_id || !['username','password'].includes(result.result?.mode) || !/^[0-9a-f]{64}$/u.test(result.result?.formToken || '')) throw new Error('Association incompatible')
+  return result.result.formToken as string
+}
+
+async function chooseMappingAccount(handle: string) {
+  if (!mappingMode || state !== 'ready' || !channel || !requestId) throw new Error('Authentification requise')
+  const account = entries.find(entry=>entry.handle===handle && entry.entry_ref && !entry.related_origin)
+  if (!account) throw new Error('L’origine doit déjà figurer sur cet identifiant')
+  mappingFields = await verifyMappingDocument()
+  mappingAccount = account
+  state = 'mapping_edit'
+  return snapshot()
+}
+
+async function commitMapping(username: unknown, password: unknown) {
+  if (!mappingMode || state !== 'mapping_edit' || !channel || !requestId || !target || !mappingAccount?.entry_ref) throw new Error('Association expirée')
+  const current = await verifyMappingDocument()
+  const rule: MappingRule = {}
+  if (typeof username === 'string' && username && current.some(field=>field.key===username && field.type!=='password')) rule.username = username
+  if (typeof password === 'string' && password && current.some(field=>field.key===password && field.type==='password')) rule.password = password
+  if (!rule.username && !rule.password || rule.username && rule.username===rule.password) throw new Error('Choisissez au moins un champ compatible')
+  await prepareMapping(rule)
+  await saveAccountMapping(target.origin,mappingAccount.entry_ref,rule)
+  const origin = target.origin
+  await cancel()
+  state='mapping_saved'
+  return snapshot(origin)
 }
 
 async function verifyCardTarget(forceIframeCopy = false) {
@@ -301,11 +408,16 @@ function snapshot(extraOrigin?: string, tabId?: number) {
   return {
     state: state === 'idle' && cardCopy ? 'card_copy' : state,
     kind: flowMode,
+    passkeyMode: pagePasskey?.mode,
+    mappingMode,
+    mappingFields: state === 'mapping_edit' ? mappingFields : undefined,
+    mappingUsername: mappingAccount?.username,
+    historyItems: state === 'history_ready' ? historyAccess?.items : undefined,
     cardDelivery,
     fingerprint,
     origin: effectiveOrigin,
-    entries,
-    total,
+    entries: state === 'login_offer' && loginOffer ? loginOffer.choices.slice(loginOffer.offset, loginOffer.offset + 10).map(choice => ({handle:choice.handle,username:choice.label,has_totp:choice.has_totp})) : entries,
+    total: state === 'login_offer' ? loginOffer?.choices.length ?? 0 : total,
     biometricRequest,
     inExtensionSave,
     saveReview: state === 'save_review' && inExtensionSave ? { username: saveReviewUsername, candidates: saveCandidates } : undefined,
@@ -327,12 +439,27 @@ async function authenticationOptions(open: Channel, allowBiometric = true) {
   return { biometric: true }
 }
 
-async function start(allowBiometric = true) {
+async function start(allowBiometric = true, selected?: { target: Target; token: string; choice: LoginHint }, mapOnly = false) {
+  await clearOtpSuggestion()
   purge()
   state = 'connecting'
   flowMode = 'login'
-  target = await getTarget()
-  await verifyTarget()
+  const actual = await getTarget(false, selected?.target.tab_id)
+  if (selected) {
+    if (actual.tab_id !== selected.target.tab_id || actual.document_id !== selected.target.document_id || actual.origin !== selected.target.origin) throw new Error('Le document a changé')
+    target = selected.target
+    formToken = selected.token
+    preselectedLogin = selected.choice
+  } else target = actual
+  mappingMode = mapOnly
+  if (mapOnly) mappingFields = await verifyMappingDocument()
+  else {
+    try { await verifyTarget() } catch (error) {
+      if (selected) throw error
+      mappingFields = await verifyMappingDocument()
+      mappingFallback = true
+    }
+  }
   channel = new Channel()
   await channel.open()
   fingerprint = channel.fingerprint
@@ -341,13 +468,98 @@ async function start(allowBiometric = true) {
     expire(60000)
     return snapshot()
   }
-  const response = await channel.request({ op: 'begin_fill', target, ...(await authenticationOptions(channel, allowBiometric)) })
+  if ((mappingMode || mappingFallback) && !hasCapability(channel,'form_mapping_v1')) throw new Error('Mettez à jour FluXlock pour les champs associés.')
+  if (selected && !hasCapability(channel, 'login_hints_v1')) throw new Error('Mettez à jour FluXlock pour choisir un compte avant authentification.')
+  const response = await channel.request({ op: 'begin_fill', target,
+    ...(selected ? {entry_hint:selected.choice.handle,entry_label:selected.choice.label} : {}),
+    ...(await authenticationOptions(channel, allowBiometric)) })
   if (typeof response.request_id !== 'string' || response.state !== 'auth_required') throw new Error('Demande native refusée')
   requestId = response.request_id
   state = 'auth_required'
   expire(60000)
   startBackgroundAuthPoll()
   return snapshot()
+}
+
+async function showLoginOffer(sender: PagePasskeySender) {
+  if (channel || cardCopySession || loginOffer || sender.id !== chrome.runtime.id || sender.frameId !== 0
+      || !sender.documentId || sender.tab?.incognito || sender.documentLifecycle && sender.documentLifecycle !== 'active') return
+  const actual = await getTarget(false, sender.tab?.id)
+  if (actual.tab_id !== sender.tab?.id || actual.document_id !== sender.documentId || actual.origin !== sender.origin) return
+  if (!await automaticAllowed(actual.origin)) return
+  const choices = (await loginHints()).filter(hint => hint.origin === actual.origin && canonicalOrigin(hint.origin) === actual.origin)
+  if (!choices.length || await watch.metadata(actual.tab_id).catch(() => undefined)) return
+  const now = Date.now()
+  for (const [key, expires] of loginOfferDocuments) if (expires <= now) loginOfferDocuments.delete(key)
+  const document = actual.tab_id + '/' + actual.document_id
+  if (loginOfferDocuments.has(document) || loginOfferDocuments.size >= 64 || now - lastLoginOffer < 2000) return
+  const prepared = await chrome.scripting.executeScript({target:{tabId:actual.tab_id,documentIds:[actual.document_id]},world:'ISOLATED',func:documentAction,args:[actual.origin,'login']})
+  const result = prepared?.[0]
+  if (result?.documentId !== actual.document_id || !['username','password'].includes(result.result?.mode) || !/^[0-9a-f]{64}$/u.test(result.result?.formToken || '')) return
+  loginOfferDocuments.set(document,now+30000)
+  lastLoginOffer = now
+  target = actual
+  formToken = result.result.formToken
+  loginOffer = {target:actual,token:formToken!,choices,offset:0}
+  state = 'login_offer'
+  flowMode = 'login'
+  expire(30000)
+  await chrome.action?.setBadgeText?.({tabId:actual.tab_id,text:'•'}).catch(() => {})
+  if (typeof chrome.action?.openPopup === 'function') {
+    automaticProposalPopup = {tabId:actual.tab_id,expires:now+10000}
+    const tab = await chrome.tabs.get(actual.tab_id)
+    void chrome.action.openPopup({windowId:tab.windowId}).catch(() => {})
+  }
+}
+
+async function acceptLoginOffer(handle: string, allowBiometric: boolean) {
+  const offer = loginOffer
+  const choice = offer?.choices.find(item => item.handle === handle)
+  if (!offer || !choice || state !== 'login_offer') throw new Error('Choix expiré')
+  if (offer.choices.filter(item => item.label === choice.label).length > 1) return start(allowBiometric)
+  return start(allowBiometric, {target:offer.target,token:offer.token,choice})
+}
+
+async function startHistory(allowBiometric = true) {
+  purge()
+  state='connecting'
+  flowMode='history'
+  target=await getTarget()
+  channel=new Channel()
+  await channel.open()
+  if (!hasCapability(channel,'local_history_v1') || channel.welcome.state!=='connected') throw new Error('Connectez FluXlock pour consulter les brouillons.')
+  const reply=await channel.request({op:'begin_fill',target,history_only:true,...await authenticationOptions(channel,allowBiometric)})
+  if (reply.state!=='auth_required' || typeof reply.request_id!=='string') throw new Error('Historique refusé')
+  requestId=reply.request_id
+  state='auth_required'
+  expire(60000)
+  startBackgroundAuthPoll()
+  return snapshot()
+}
+async function authorizeHistory() {
+  if (!channel || !target || !requestId) throw new Error('Historique expiré')
+  const actual=await getTarget()
+  if (actual.tab_id!==target.tab_id || actual.document_id!==target.document_id || actual.origin!==target.origin) throw new Error('Le site a changé')
+  const destination={...target}
+  const reply=await channel.request({op:'consume_history',target,request_id:requestId})
+  if (reply.state!=='history_authorized' || reply.request_id!==requestId) throw new Error('Historique refusé')
+  purge()
+  target=destination
+  flowMode='history'
+  historyAccess={target:destination,expires:Date.now()+20000,items:await historyForOrigin(destination.origin)}
+  state='history_ready'
+  expire(20000)
+  return snapshot()
+}
+async function revealHistory(id:string) {
+  const access=historyAccess
+  const actual=await getTarget()
+  if (!access || Date.now()>=access.expires || actual.tab_id!==access.target.tab_id || actual.document_id!==access.target.document_id || actual.origin!==access.target.origin
+    || !access.items.some(item=>item.id===id)) throw new Error('Historique expiré ou origine différente')
+  const secret=await historyPassword(actual.origin,id)
+  const last=await getTarget()
+  if (historyAccess!==access || Date.now()>=access.expires || last.tab_id!==access.target.tab_id || last.document_id!==access.target.document_id || last.origin!==access.target.origin) throw new Error('Historique expiré')
+  return {...snapshot(),historySecret:secret}
 }
 
 async function startCard(forceIframeCopy = false, allowBiometric = true) {
@@ -376,16 +588,20 @@ async function startCard(forceIframeCopy = false, allowBiometric = true) {
   return snapshot()
 }
 
-async function startTotp(allowBiometric = true) {
-  const previewTarget = await getTarget()
-  if (activeTotpContinuity(previewTarget.origin, previewTarget.tab_id)) {
-    return consumeTotpContinuity(false)
-  }
+async function verifyTotpDestination() {
+  if (!totpCopyOnly) return verifyTotpTarget()
+  const actual = await getTarget(false, target?.tab_id)
+  if (!target || actual.origin !== target.origin || actual.tab_id !== target.tab_id || actual.document_id !== target.document_id) throw new Error('Le document 2FA a changé')
+}
+
+async function startTotp(allowBiometric = true, copyOnly = false, boundTarget?: Target) {
+  const previewTarget = boundTarget ?? await getTarget()
   purge()
   state = 'connecting'
   flowMode = 'totp'
+  totpCopyOnly = copyOnly
   target = previewTarget
-  await verifyTotpTarget()
+  await verifyTotpDestination()
   channel = new Channel()
   await channel.open()
   fingerprint = channel.fingerprint
@@ -406,52 +622,61 @@ async function startTotp(allowBiometric = true) {
   return snapshot()
 }
 
-async function consumeTotpContinuity(copyOnly: boolean) {
-  purge()
-  state = 'connecting'
-  const destination = await getTarget()
-  if (!copyOnly) {
-    target = destination
-    await verifyTotpTarget()
-  }
-  const singleChannel = new Channel()
-  try {
-    await singleChannel.open()
-    if (singleChannel.welcome.state === 'pairing' || !hasCapability(singleChannel, 'totp_v1')) {
-      throw new Error('Continuité 2FA indisponible')
-    }
-    const response = await singleChannel.request({ op: 'consume_totp_continuity', target: destination, copy_only: copyOnly })
-    if (copyOnly) {
-      if (response.state !== 'totp_copied') throw new Error('Copie 2FA refusée')
-      purge()
-      state = 'totp_copied'
-      return snapshot(destination.origin, destination.tab_id)
-    }
-    if (response.state !== 'fill_totp_once' || typeof response.code !== 'string') throw new Error('Code 2FA expiré ou indisponible')
-    const payload = { totp: response.code }
-    try {
-      await verifyTotpTarget()
-      const results = await chrome.scripting.executeScript({
-        target: { tabId: destination.tab_id, documentIds: [destination.document_id] },
-        world: 'ISOLATED',
-        func: documentAction,
-        args: [destination.origin, 'totp', payload, formToken],
-      })
-      if (results?.[0]?.documentId !== destination.document_id || !results[0].result?.filled) {
-        throw new Error('Le champ 2FA n’a pas été rempli')
-      }
-    } finally {
-      payload.totp = ''
-      response.code = undefined
-    }
+async function useTotpSuggestion(copyOnly: boolean) {
+  const destination = await getTarget(false, totpContinuity?.tabId)
+  if (!totpContinuity || totpContinuity.documentId !== destination.document_id || !activeTotpContinuity(destination.origin, destination.tab_id)) {
     totpContinuity = undefined
-    purge()
-    state = 'totp_filled'
-    return snapshot(destination.origin, destination.tab_id)
-  } finally {
-    singleChannel.close()
+    throw new Error('Le document 2FA a changé. Authentifiez-vous à nouveau.')
+  }
+  return startTotp(true, copyOnly, destination)
+}
+
+async function showTotpProposal(sender: { id?: string; origin?: string; frameId?: number; documentId?: string; tab?: { id?: number; incognito?: boolean }; documentLifecycle?: string }) {
+  if (channel || loginOffer || sender.id !== chrome.runtime.id || sender.frameId !== 0 || sender.tab?.incognito
+      || !sender.documentId || sender.documentLifecycle && sender.documentLifecycle !== 'active') return
+  const actual = await getTarget(false,sender.tab?.id).catch(() => undefined)
+  if (!actual || actual.tab_id !== sender.tab?.id || actual.document_id !== sender.documentId || actual.origin !== sender.origin || otpBadgeTab === actual.tab_id) return
+  if (!await automaticAllowed(actual.origin).catch(()=>false)) return
+  let association = totpContinuity
+  if (!association || association.tabId !== actual.tab_id || association.documentId !== actual.document_id || association.origin !== actual.origin || Date.now() >= association.expiresAt) {
+    const known = (await loginHints().catch(() => [])).some(hint => hint.origin === actual.origin && hint.has_totp)
+    if (!known) return
+    association = {origin:actual.origin,tabId:actual.tab_id,documentId:actual.document_id,username:'',expiresAt:Date.now()+45000}
+  }
+  const inspected = await chrome.scripting.executeScript({ target: { tabId: actual.tab_id, documentIds: [actual.document_id] }, world: 'ISOLATED', func: documentAction, args: [actual.origin, 'inspect'] })
+  if (inspected?.[0]?.documentId !== actual.document_id || inspected[0].result?.detected !== 'totp') return
+  totpContinuity = association
+  if (await watch.metadata(actual.tab_id).catch(() => undefined)) return
+  otpBadgeTab = actual.tab_id
+  await chrome.alarms.create(`fluxlock-otp:${actual.tab_id}`, { when: association.expiresAt })
+  await chrome.action.setBadgeText({ tabId: actual.tab_id, text: '2FA' }).catch(() => {})
+  const popup = { tabId: actual.tab_id, expires: Date.now() + 10000 }
+  if (typeof chrome.action?.openPopup === 'function') {
+    automaticProposalPopup = popup
+    try { const tab=await chrome.tabs.get(actual.tab_id); await chrome.action.openPopup({windowId:tab.windowId}) } catch { if (automaticProposalPopup === popup) automaticProposalPopup = undefined }
   }
 }
+
+async function clearOtpSuggestion() {
+  const tabId = otpBadgeTab
+  otpBadgeTab = undefined
+  totpContinuity = undefined
+  if (tabId !== undefined) {
+    await chrome.alarms.clear(`fluxlock-otp:${tabId}`)
+    if (!(await watch.metadata(tabId).catch(() => undefined))) await chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {})
+  }
+}
+
+chrome.alarms.onAlarm.addListener((alarm: { name: string }) => {
+  if (!alarm.name.startsWith('fluxlock-otp:')) return
+  const tabId = Number(alarm.name.slice('fluxlock-otp:'.length))
+  if (!Number.isInteger(tabId) || tabId < 0) return
+  enqueue(async () => {
+    if (totpContinuity?.tabId === tabId && Date.now() >= totpContinuity.expiresAt) totpContinuity = undefined
+    if (otpBadgeTab === tabId) otpBadgeTab = undefined
+    if (!(await watch.metadata(tabId).catch(() => undefined))) await chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {})
+  })
+})
 
 async function startProfile(allowBiometric = true) {
   purge()
@@ -540,9 +765,19 @@ function requireSaveReview(open: Channel) {
   }
 }
 
-async function activeTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-  if (!tab || typeof tab.id !== 'number' || tab.incognito) throw new Error('Ouvrez un onglet hors navigation privée')
+async function activeTab(boundTabId?: number) {
+  let [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true})
+  // The toolbar popup or native authentication window can temporarily own focus.
+  // Ask the browser for its last normal window before considering a bound tab.
+  if (!tab && typeof chrome.windows?.getLastFocused === 'function') {
+    const window = await chrome.windows.getLastFocused({windowTypes:['normal']}).catch(() => undefined)
+    if (typeof window?.id === 'number') [tab] = await chrome.tabs.query({active:true,windowId:window.id})
+  }
+  if (boundTabId !== undefined) {
+    if (tab && tab.id !== boundTabId) throw new Error('Le document a changé')
+    tab = await chrome.tabs.get(boundTabId)
+  }
+  if (!tab || !tab.active || typeof tab.id !== 'number' || tab.incognito) throw new Error('Ouvrez un onglet hors navigation privée')
   return tab
 }
 
@@ -679,12 +914,104 @@ async function generate(overrideMode?: GeneratorMode, overrideLength?: number) {
     })
     if (results?.[0]?.documentId !== destination.document_id || !results[0].result?.filled) throw new Error('Génération interrompue')
     await watch.authorizeGeneration(destination, password)
+    await rememberHistory(destination.origin,'',password,'generated').catch(()=>{})
     state = 'generated'
     return { ...snapshot(destination.origin, destination.tab_id), origin: destination.origin }
   } finally {
     payload.password = ''
     password = ''
   }
+}
+
+async function offerPagePasskey(message: Record<string, unknown>, sender: PagePasskeySender, respond: (value: unknown) => void) {
+  const id = message.id
+  const mode = message.mode
+  const options = message.options
+  if (channel || pagePasskey || cardCopySession || sender.id !== chrome.runtime.id || sender.frameId !== 0
+      || typeof sender.documentId !== 'string' || sender.documentId.length > 128 || !sender.documentId
+      || !Number.isInteger(sender.tab?.id) || sender.documentLifecycle && sender.documentLifecycle !== 'active' || sender.tab?.incognito
+      || typeof id !== 'string' || !/^[0-9a-f-]{36}$/u.test(id) || (mode !== 'get' && mode !== 'create')
+      || typeof options !== 'string' || options.length > 16384 || typeof message.conditional !== 'boolean') {
+    respond({ fallback: true }); return
+  }
+  const destination = await getTarget(true,sender.tab?.id)
+  if (destination.tab_id !== sender.tab?.id || destination.document_id !== sender.documentId
+      || sender.origin !== destination.origin || !destination.origin.startsWith('https://')) {
+    respond({ fallback: true }); return
+  }
+  const manual = !!manualPasskeyTarget && manualPasskeyTarget.tab_id===destination.tab_id
+    && manualPasskeyTarget.document_id===destination.document_id && manualPasskeyTarget.origin===destination.origin
+  if (!manual && !await automaticAllowed(destination.origin)) {respond({fallback:true});return}
+  const parsed = JSON.parse(options)
+  const hostname = new URL(destination.origin).hostname
+  const requestedRp = mode === 'get' ? parsed.rpId : parsed.rp?.id
+  if (requestedRp !== undefined && (typeof requestedRp !== 'string' || !requestedRp || /[\s/:@\\?#%]/u.test(requestedRp))) {
+    respond({ fallback: true }); return
+  }
+  const rp = requestedRp === undefined ? hostname : new URL('https://' + requestedRp).hostname
+  if (rp !== hostname && !hostname.endsWith('.' + rp)) { respond({ fallback: true }); return }
+  const hints = await passkeyHints()
+  // Require previously established support to avoid probing older relays that
+  // start the application before reading the launch policy.
+  if (!hints && !manual) { respond({ fallback: true }); return }
+  const knownRp=hints?.rps.includes(rp) === true
+  const knownLogin=mode==='create' && (await loginHints().catch(()=>[])).some(item=>item.origin===destination.origin)
+  // An arbitrary page may never wake a legacy relay. Only previously verified
+  // RP/origin metadata can justify a native availability query.
+  if (!knownRp && !knownLogin && !manual) {respond({fallback:true});return}
+  const now = Date.now()
+  for (const [key, expires] of recentPageRequests) if (expires <= now) recentPageRequests.delete(key)
+  const document = destination.tab_id + '/' + destination.document_id
+  if (!manual && (recentPageRequests.has(document) || recentPageRequests.size >= 64 || now - lastPageProbe < 2000)) { respond({ fallback: true }); return }
+  recentPageRequests.set(document, now + 30000)
+  lastPageProbe = now
+  const pending: PagePasskey = { id, mode, options, conditional: message.conditional, manual, target: destination, accepted: false, canceled: false, respond }
+  pagePasskey = pending
+  manualPasskeyTarget = undefined
+  target = destination
+  flowMode = 'passkey'
+  state = 'connecting'
+  channel = new Channel()
+  try {
+    // Cached encrypted metadata is only a launch hint, never authorization.
+    // An existing RP may launch the app; a cached login that requests its
+    // first passkey can only query the running host.
+    await channel.open(!knownRp && !manual)
+    if (pending.canceled || channel.welcome.state !== 'connected' || !hasCapability(channel, 'page_passkey_v1')) throw new Error('Passkey indisponible')
+    const result = await channel.request({ op: 'passkey_availability', target, mode, options_json: options, ...(manual?{manual:true}:{}) })
+    if (pending.canceled || result.state !== 'passkey_availability' || result.available !== true) throw new Error('Passkey indisponible')
+    await verifyPasskeyTarget()
+    state = 'passkey_offer'
+    expire(45000)
+    await chrome.action?.setBadgeText?.({ tabId: destination.tab_id, text: 'P' })
+    if (!pending.conditional && typeof chrome.action?.openPopup === 'function') {
+      automaticProposalPopup = { tabId: destination.tab_id, expires: Date.now() + 10000 }
+      const tab=await chrome.tabs.get(destination.tab_id)
+      void chrome.action.openPopup({windowId:tab.windowId}).catch(() => {})
+    }
+  } catch {
+    purge()
+    state = 'idle'
+  }
+}
+
+async function acceptPagePasskey(allowBiometric = true) {
+  const pending = pagePasskey
+  if (!pending || pending.canceled || !channel || state !== 'passkey_offer') throw new Error('Demande Passkey expirée')
+  await verifyPasskeyTarget()
+  pending.accepted = true
+  // Tell the original document that the user chose FluxLock. For conditional
+  // mediation this also aborts the concurrent native suggestion.
+  const acknowledged = await chrome.tabs.sendMessage(pending.target.tab_id, { op: 'passkey_accepted', id: pending.id }, { documentId: pending.target.document_id })
+  if (acknowledged?.ok !== true || pending.canceled) throw new Error('Document Passkey indisponible')
+  await beginPasskey({ mode: pending.mode, requestDetailsJson: pending.options } as ProxyRequest, true, allowBiometric)
+  return snapshot()
+}
+
+async function deliverPasskey(credential: unknown, mode: 'get' | 'create') {
+  if (!pagePasskey) return proxy.deliver(credential, mode)
+  if (!pagePasskey.accepted || pagePasskey.canceled || pagePasskey.mode !== mode) throw new Error('Demande Passkey annulée')
+  finishPagePasskey({ credential })
 }
 
 async function startPasskey() {
@@ -700,6 +1027,13 @@ async function startPasskey() {
     expire(60000)
     return snapshot()
   }
+  if (hasCapability(channel,'page_passkey_v1') && target.origin.startsWith('https://')) {
+    manualPasskeyTarget=target
+    channel.close();channel=undefined
+    state='passkey_armed'
+    expire(60000)
+    return snapshot()
+  }
   await proxy.arm(target.origin)
   state = 'passkey_armed'
   expire(60000)
@@ -707,7 +1041,7 @@ async function startPasskey() {
 }
 
 async function verifyPasskeyTarget() {
-  if (!target) throw new Error('Demande absente')
+  if (!target || pagePasskey?.canceled) throw new Error('Demande absente')
   const tab = await chrome.tabs.get(target.tab_id)
   if (!tab.active || passkeyOrigin(tab.url || '') !== target.origin) throw new Error('Le site a changé')
   const results = await chrome.scripting.executeScript({
@@ -715,18 +1049,19 @@ async function verifyPasskeyTarget() {
     world: 'ISOLATED',
     func: () => location.origin,
   })
-  if (results?.[0]?.documentId !== target.document_id || results[0].result !== target.origin) throw new Error('Document différent')
+  if (pagePasskey?.canceled || results?.[0]?.documentId !== target.document_id || results[0].result !== target.origin) throw new Error('Document différent')
 }
 
-async function beginPasskey(request: ProxyRequest) {
-  if (!channel || !target || state !== 'passkey_armed') throw new Error('Session Passkey expirée')
+async function beginPasskey(request: ProxyRequest, page = false, allowBiometric = true) {
+  if (!channel || !target || state !== (page ? 'passkey_offer' : 'passkey_armed')) throw new Error('Session Passkey expirée')
   await verifyPasskeyTarget()
   const response = await channel.request({
     op: 'begin_passkey',
     target,
     mode: request.mode,
     options_json: request.requestDetailsJson,
-    ...(await authenticationOptions(channel)),
+    ...(page ? { page: true, ...(pagePasskey?.manual ? {manual:true} : {}) } : {}),
+    ...(await authenticationOptions(channel, allowBiometric)),
   })
   if (typeof response.request_id !== 'string' || response.state !== 'auth_required') throw new Error('Demande native refusée')
   requestId = response.request_id
@@ -744,9 +1079,14 @@ async function completePasskey() {
     throw new Error('Réponse WebAuthn invalide')
   }
   await verifyPasskeyTarget()
-  await proxy.deliver(response.credential, 'create')
   const ack = await channel.request({ op: 'commit_passkey', request_id: requestId, target })
   if (ack.state !== 'passkey_committed') throw new Error('Enregistrement local non confirmé. Vérifiez le compte du site.')
+  if (typeof ack.rp_id === 'string') {
+    const hints = await passkeyHints().catch(() => undefined)
+    if (hints) await rememberPasskeyHints([...new Set([...hints.rps, ack.rp_id])]).catch(() => {})
+  }
+  await verifyPasskeyTarget()
+  await deliverPasskey(response.credential, 'create')
   const originDone = target.origin
   purge()
   state = 'passkey_created'
@@ -755,8 +1095,8 @@ async function completePasskey() {
 
 async function inspectActiveTab(): Promise<{ origin?: string; tabId?: number; detected: DetectedContext }> {
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-    if (!tab || typeof tab.id !== 'number' || typeof tab.url !== 'string') return { detected: 'none' }
+    const tab = await activeTab(target?.tab_id ?? totpContinuity?.tabId ?? automaticProposalPopup?.tabId)
+    if (typeof tab.url !== 'string') return { detected: 'none' }
     const origin = canonicalOrigin(tab.url)
     try {
       const results = await chrome.scripting.executeScript({
@@ -794,6 +1134,9 @@ async function status() {
     await channel.rememberPeer()
     purge()
     state = 'paired'
+    // Refresh capability and known RP hints after the initial confirmed pair.
+    const probe = new Channel()
+    try { await probe.open(false, true) } catch { /* Pairing is already durable. */ } finally { probe.close() }
     return snapshot()
   }
   if (['auth_required', 'save_review'].includes(state) && response.state === 'saved') {
@@ -826,6 +1169,11 @@ async function status() {
     return done
   }
   if (state === 'auth_required' && response.state === 'ready') {
+    if (flowMode === 'history') {
+      const view=await authorizeHistory()
+      tryReopenExtensionUi()
+      return view
+    }
     state = 'ready'
     expire(30000)
     const listed = await list(0, true)
@@ -844,9 +1192,11 @@ async function list(offset: number, allowAutoSingle = false): Promise<ReturnType
   } else if (flowMode === 'card') {
     await verifyCardTarget(cardDelivery === 'iframe')
   } else if (flowMode === 'totp') {
-    await verifyTotpTarget()
+    await verifyTotpDestination()
   } else if (flowMode === 'profile') {
     await verifyProfileTarget()
+  } else if (mappingMode || mappingFallback) {
+    mappingFields = await verifyMappingDocument()
   } else {
     await verifyTarget()
   }
@@ -864,7 +1214,7 @@ async function list(offset: number, allowAutoSingle = false): Promise<ReturnType
   }
   entries = response.entries.map((entry: unknown) => {
     const e = entry as Candidate
-    const allowedKeys = Object.keys(e || {}).every((k) => ['handle', 'username', 'has_totp', 'related_origin'].includes(k))
+    const allowedKeys = Object.keys(e || {}).every((k) => ['handle', 'username', 'has_totp', 'related_origin', 'entry_ref'].includes(k))
     if (!e || !allowedKeys || !/^[0-9a-f]{64}$/u.test(e.handle) || typeof e.username !== 'string' || e.username.length > 1024) {
       throw new Error('Compte refusé')
     }
@@ -872,16 +1222,18 @@ async function list(offset: number, allowAutoSingle = false): Promise<ReturnType
       handle: e.handle,
       username: e.username,
       ...(e.has_totp === true ? { has_totp: true } : {}),
+      ...(typeof e.entry_ref === 'string' && /^[0-9a-f]{64}$/u.test(e.entry_ref) ? {entry_ref:e.entry_ref} : {}),
       ...(typeof e.related_origin === 'string' && e.related_origin.length <= 512 ? { related_origin: e.related_origin } : {}),
     }
   })
   total = response.total
+  if (flowMode === 'login' && offset === 0 && hasCapability(channel, 'login_hints_v1')) await rememberLoginHints(response.login_hints).catch(() => {})
   if (!total) {
     await cancel()
     state = 'empty'
     return snapshot()
   }
-  if (allowAutoSingle && offset === 0 && total === 1 && entries.length === 1 && !entries[0].related_origin) {
+  if (!mappingMode && allowAutoSingle && (flowMode === 'totp' || flowMode === 'passkey' || flowMode === 'profile' || flowMode === 'login' && !!preselectedLogin) && offset === 0 && total === 1 && entries.length === 1 && !entries[0].related_origin) {
     return fill(entries[0].handle)
   }
   return snapshot()
@@ -916,8 +1268,8 @@ async function copyCardField(field: string) {
   if (!['number', 'expiry', 'exp_month', 'exp_year', 'cvv', 'cardholder'].includes(field)) {
     throw new Error('Champ de carte inconnu')
   }
-  const tab = await chrome.tabs.get(cardCopySession.target.tab_id)
-  if (!tab.active || canonicalOrigin(tab.url || '') !== cardCopySession.target.origin) {
+  const current = await getTarget().catch(() => undefined)
+  if (!current || current.tab_id !== cardCopySession.target.tab_id || current.origin !== cardCopySession.target.origin || current.document_id !== cardCopySession.target.document_id) {
     await endCardCopy()
     throw new Error('Le site a changé : session de copie carte fermée')
   }
@@ -988,7 +1340,7 @@ async function fill(handle: string, allowRelated = false, authorizeOrigin = fals
         throw new Error('Réponse WebAuthn invalide')
       }
       await verifyPasskeyTarget()
-      await proxy.deliver(response.credential, 'get')
+      await deliverPasskey(response.credential, 'get')
       state = 'passkey_authenticated'
     } finally {
       purge()
@@ -1044,34 +1396,41 @@ async function fill(handle: string, allowRelated = false, authorizeOrigin = fals
   if (flowMode === 'totp') {
     let totpResp: Message | undefined
     try {
-      await verifyTotpTarget()
+      await verifyTotpDestination()
       totpResp = await channel.request({
         op: 'select_and_fill_totp',
         request_id: requestId,
         handle,
         target: destination,
-        copy_only: false,
+        copy_only: totpCopyOnly,
         ...(allowRelated ? { allow_related: true } : {}),
       })
-      if (totpResp.state !== 'fill_totp_once' || typeof totpResp.code !== 'string') {
-        throw new Error('Réponse 2FA refusée')
-      }
-      await verifyTotpTarget()
-      const payload = { totp: String(totpResp.code) }
-      try {
-        const results = await chrome.scripting.executeScript({
-          target: { tabId: destination.tab_id, documentIds: [destination.document_id] },
-          world: 'ISOLATED',
-          func: documentAction,
-          args: [destination.origin, 'totp', payload, formToken],
-        })
-        if (results?.[0]?.documentId !== destination.document_id || !results[0].result?.filled) {
-          throw new Error('Le champ 2FA n’a pas été rempli')
+      if (totpCopyOnly) {
+        if (totpResp.state !== 'totp_copied') throw new Error('Copie 2FA refusée')
+        await clearOtpSuggestion()
+        state = 'totp_copied'
+      } else {
+        if (totpResp.state !== 'fill_totp_once' || typeof totpResp.code !== 'string') {
+          throw new Error('Réponse 2FA refusée')
         }
-      } finally {
-        payload.totp = ''
+        await verifyTotpTarget()
+        const payload = { totp: String(totpResp.code) }
+        try {
+          const results = await chrome.scripting.executeScript({
+            target: { tabId: destination.tab_id, documentIds: [destination.document_id] },
+            world: 'ISOLATED',
+            func: documentAction,
+            args: [destination.origin, 'totp', payload, formToken],
+          })
+          if (results?.[0]?.documentId !== destination.document_id || !results[0].result?.filled) {
+            throw new Error('Le champ 2FA n’a pas été rempli')
+          }
+        } finally {
+          payload.totp = ''
+        }
+        await clearOtpSuggestion()
+        state = 'totp_filled'
       }
-      state = 'totp_filled'
     } finally {
       if (totpResp) totpResp.code = undefined
       purge()
@@ -1124,6 +1483,21 @@ async function fill(handle: string, allowRelated = false, authorizeOrigin = fals
     return snapshot(destination.origin, destination.tab_id)
   }
 
+  if (mappingMode) throw new Error('Confirmez l’association des champs')
+  if (candidate.entry_ref && !candidate.related_origin) {
+    const matches: {rule:MappingRule;token:string}[] = []
+    for (const rule of await accountMappings(destination.origin,candidate.entry_ref).catch(()=>[])) {
+      try { matches.push({rule,token:await prepareMapping(rule)}) } catch { /* A different login step or a changed form. */ }
+    }
+    if (matches.length > 1) throw new Error('Plusieurs associations correspondent à ce formulaire')
+    if (matches.length === 1) {
+      activeMapping = matches[0].rule
+      // A failed probe can have replaced the guard, therefore establish the
+      // selected mapping again immediately before requesting the secret.
+      formToken = await prepareMapping(activeMapping)
+    }
+  }
+  if (mappingFallback && !activeMapping) throw new Error('Associez manuellement les champs de ce formulaire')
   const mode = await verifyTarget()
   let response: Message | undefined
   try {
@@ -1152,6 +1526,7 @@ async function fill(handle: string, allowRelated = false, authorizeOrigin = fals
         totpContinuity = {
           origin: destination.origin,
           tabId: destination.tab_id,
+          documentId: destination.document_id,
           username: candidate.username,
           expiresAt: Date.now() + 45000,
         }
@@ -1167,7 +1542,7 @@ async function fill(handle: string, allowRelated = false, authorizeOrigin = fals
         target: { tabId: destination.tab_id, documentIds: [destination.document_id] },
         world: 'ISOLATED',
         func: documentAction,
-        args: [destination.origin, 'login', credentials, formToken],
+        args: activeMapping ? [destination.origin,'mapped_login',credentials,formToken,null,activeMapping] : [destination.origin, 'login', credentials, formToken],
       })
       if (results?.[0]?.documentId !== destination.document_id || !results[0].result?.filled) {
         throw new Error('Le document n’a pas été rempli')
@@ -1177,6 +1552,9 @@ async function fill(handle: string, allowRelated = false, authorizeOrigin = fals
       credentials.password = undefined
     }
     state = 'filled'
+    if (totpContinuity?.documentId === destination.document_id) {
+      void chrome.scripting.executeScript({ target: { tabId: destination.tab_id, documentIds: [destination.document_id] }, world: 'ISOLATED', files: ['otp-observer.js'] }).catch(() => {})
+    }
   } finally {
     if (response) {
       response.password = undefined
@@ -1191,6 +1569,18 @@ async function handle(message: Record<string, unknown>) {
   switch (message.op) {
     case 'start':
       return start()
+    case 'accept_login_offer':
+      return acceptLoginOffer(String(message.handle), message.biometric !== false)
+    case 'start_mapping':
+      return start(message.biometric !== false, undefined, true)
+    case 'start_history':
+      return startHistory(message.biometric !== false)
+    case 'reveal_history':
+      return revealHistory(String(message.id))
+    case 'select_mapping_account':
+      return chooseMappingAccount(String(message.handle))
+    case 'save_mapping':
+      return commitMapping(message.username, message.password)
     case 'start_smart':
       return startSmart(message.biometric !== false)
     case 'start_password':
@@ -1202,13 +1592,19 @@ async function handle(message: Record<string, unknown>) {
     case 'start_totp':
       return startTotp(message.biometric !== false)
     case 'fill_totp_continuity':
-      return consumeTotpContinuity(false)
+      return useTotpSuggestion(false)
     case 'copy_totp_continuity':
-      return consumeTotpContinuity(true)
+      return useTotpSuggestion(true)
     case 'start_profile':
       return startProfile(message.biometric !== false)
     case 'start_passkey':
       return startPasskey()
+    case 'accept_passkey_offer':
+      return acceptPagePasskey(message.biometric !== false)
+    case 'decline_passkey_offer':
+      if (!pagePasskey || state !== 'passkey_offer') throw new Error('Demande expirée')
+      await cancel()
+      return snapshot()
     case 'save_captured':
       return saveCaptured(message.biometric !== false)
     case 'save_pending':
@@ -1241,18 +1637,51 @@ async function handle(message: Record<string, unknown>) {
       await watch.enable(t.origin, t.tab_id, t.document_id)
       return snapshot(t.origin, t.tab_id)
     }
+    case 'set_automatic': {
+      const actual=await getTarget()
+      await setAutomaticAllowed(actual.origin,message.enabled===true)
+      if (message.enabled!==true) {if(pagePasskey || loginOffer) await cancel();await clearOtpSuggestion()}
+      return snapshot(actual.origin,actual.tab_id)
+    }
     case 'disable_watch': {
       await watch.disable(canonicalOrigin((await activeTab()).url || ''))
       return snapshot()
     }
+    case 'wake': {
+      const automatic = automaticProposalPopup
+      automaticProposalPopup = undefined
+      if (automatic && Date.now() < automatic.expires && (await activeTab().catch(() => undefined))?.id === automatic.tabId) return status()
+      if (channel || loginOffer || manualPasskeyTarget) return status()
+      const probe = new Channel()
+      try {
+        await probe.open(false, true)
+        if (probe.welcome.state === 'pairing') {
+          channel = probe
+          fingerprint = probe.fingerprint
+          state = 'pairing'
+          expire(60000)
+        }
+        return status()
+      } finally {
+        if (channel !== probe) probe.close()
+      }
+    }
     case 'status':
       return status()
     case 'list':
+      if (state === 'login_offer' && loginOffer) {
+        const offset = Number(message.offset)
+        if (!Number.isInteger(offset) || offset < 0 || offset >= loginOffer.choices.length) throw new Error('Pagination invalide')
+        loginOffer.offset = offset
+        return snapshot()
+      }
       return list(Number(message.offset), false)
     case 'fill':
       return fill(String(message.handle), message.allowRelated === true, message.authorizeOrigin === true)
     case 'pair_confirm':
       if (!channel || state !== 'pairing') throw new Error('Appairage absent')
+      // Persist the explicitly compared peer before the native registry can commit.
+      await channel.rememberPeer()
       await channel.request({
         op: 'pair_confirm',
         ...(hasCapability(channel, 'browser_info_v1') ? { browser_name: await browserName() } : {}),
@@ -1264,8 +1693,8 @@ async function handle(message: Record<string, unknown>) {
     case 'reset':
       await cancel()
       await endCardCopy()
-      totpContinuity = undefined
-      await watch.clear()
+      await clearOtpSuggestion()
+      await watch.clear().catch(() => {})
       await resetIdentity()
       return snapshot()
     default:
@@ -1281,6 +1710,31 @@ function trustedExtensionUiUrl(url?: string) {
 
 chrome.runtime.onMessage.addListener((message: unknown, sender: { id?: string; url?: string; tab?: unknown }, respond: (value: unknown) => void) => {
   const op = message && typeof message === 'object' && !Array.isArray(message) ? (message as Record<string, unknown>).op : undefined
+  if (sender.tab && op === 'login_focused') {
+    enqueue(async () => { try { await showLoginOffer(sender as PagePasskeySender); respond({ok:true}) } catch { respond({ok:false}) } })
+    return true
+  }
+  if (sender.tab && op === 'page_passkey') {
+    enqueue(async () => {
+      try { await offerPagePasskey(message as Record<string, unknown>, sender as PagePasskeySender, respond) }
+      catch { respond({ fallback: true }) }
+    })
+    return true
+  }
+  if (sender.tab && op === 'page_passkey_cancel') {
+    const source = sender as PagePasskeySender
+    const matches = (pending: PagePasskey | undefined) => pending && source.id === chrome.runtime.id && source.frameId === 0
+        && source.documentId === pending.target.document_id && source.origin === pending.target.origin
+        && source.tab?.id === pending.target.tab_id && (message as Record<string, unknown>).id === pending.id
+    if (pagePasskey && matches(pagePasskey)) pagePasskey.canceled = true
+    enqueue(async () => { if (matches(pagePasskey)) await cancel() })
+    respond({ ok: true })
+    return false
+  }
+  if (sender.tab && op === 'otp_detected') {
+    enqueue(async () => { try { await showTotpProposal(sender as never); respond({ ok: true }) } catch { respond({ ok: false }) } })
+    return true
+  }
   if (sender.tab && ['watch_context', 'watch_capture'].includes(String(op))) {
     if (op === 'watch_context') {
       void watch.context(sender as never).then(
@@ -1292,6 +1746,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender: { id?: string; u
     const operation = async () => {
       try {
         respond({ ok: true, ...(await watch.capture(message as Record<string, unknown>, sender as never)) })
+        void showSaveProposal(sender as never).catch(() => {})
       } catch {
         respond({ ok: false, enabled: false })
       } finally {
@@ -1317,12 +1772,13 @@ chrome.runtime.onMessage.addListener((message: unknown, sender: { id?: string; u
         /* not an observable HTTPS site */
       }
       let watchOrigin: string | undefined
+      let automaticEnabled = false
       try {
-        if (tab) watchOrigin = canonicalOrigin(tab.url || '')
+        if (tab) {watchOrigin = canonicalOrigin(tab.url || '');automaticEnabled=await automaticAllowed(watchOrigin)}
       } catch {
         /* non-HTTPS */
       }
-      respond({ ok: true, ...view, watchEnabled, watchOrigin, pendingSave: tab ? await watch.metadata(tab.id) : undefined })
+      respond({ ok: true, ...view, watchEnabled, watchOrigin, automaticEnabled, pendingSave: tab ? await watch.metadata(tab.id).catch(() => undefined) : undefined })
     } catch (e) {
       purge()
       state = 'error'
@@ -1340,6 +1796,7 @@ chrome.runtime.onConnect.addListener((port: any) => {
     return
   }
   port.onDisconnect.addListener(() => {
+    if (state === 'history_ready') { purge(); state='idle'; return }
     if (state !== 'ready' || flowMode === 'passkey') return
     const currentChannel = channel
     const currentRequest = requestId
@@ -1401,19 +1858,11 @@ function setupMenusAndShortcuts() {
 }
 setupMenusAndShortcuts()
 
-function documentGone(id: number, newUrl?: string) {
-  if (cardCopySession?.target.tab_id === id && newUrl) {
-    try {
-      if (canonicalOrigin(newUrl) !== cardCopySession.target.origin) {
-        enqueue(async () => {
-          await endCardCopy()
-        })
-      }
-    } catch {
-      enqueue(async () => {
-        await endCardCopy()
-      })
-    }
+function documentGone(id: number) {
+  if (pagePasskey?.target.tab_id === id) pagePasskey.canceled = true
+  if (totpContinuity?.tabId === id || otpBadgeTab === id) enqueue(async () => { if (totpContinuity?.tabId === id || otpBadgeTab === id) await clearOtpSuggestion() })
+  if (cardCopySession?.target.tab_id === id) {
+    enqueue(async () => { if (cardCopySession?.target.tab_id === id) await endCardCopy() })
   }
   if (target?.tab_id !== id) return
   enqueue(async () => {
@@ -1433,10 +1882,9 @@ chrome.tabs.onRemoved.addListener((id: number) => {
       await endCardCopy()
     })
   }
-  if (totpContinuity?.tabId === id) totpContinuity = undefined
   documentGone(id)
 })
 chrome.tabs.onRemoved.addListener((id: number) => enqueue(async () => watch.discard(id)))
 chrome.tabs.onUpdated.addListener((id: number, info: { url?: string; status?: string }) => {
-  if (info.url || info.status === 'loading') documentGone(id, info.url)
+  if (info.url || info.status === 'loading') documentGone(id)
 })

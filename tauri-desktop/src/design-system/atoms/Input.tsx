@@ -1,3 +1,4 @@
+import { translate } from "../../lib/language"
 import React from 'react'
 import type { LucideIcon } from 'lucide-react'
 interface InputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'size'> {
@@ -12,7 +13,7 @@ interface InputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, '
   fullWidth?: boolean
 }
 export const Input = React.forwardRef<HTMLInputElement, InputProps>(
-  ({ label, error, hint, icon: Icon, iconRight: IconRight, onIconRightClick, iconRightLabel = 'Afficher ou masquer le mot de passe', size = 'md', fullWidth = true, style, id, className = '', ...props }, ref) => {
+  ({ label, error, hint, icon: Icon, iconRight: IconRight, onIconRightClick, iconRightLabel = translate("Afficher ou masquer le mot de passe"), size = 'md', fullWidth = true, style, id, className = '', ...props }, ref) => {
     const generatedId = React.useId()
     const inputId = id || generatedId
     const description = [props['aria-describedby'], error || hint ? `${inputId}-hint` : undefined].filter(Boolean).join(' ') || undefined

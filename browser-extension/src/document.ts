@@ -12,7 +12,9 @@ export type ProfileData = {
   region: string
   country: string
 }
-export type DocumentOperation = 'login' | 'capture' | 'card' | 'generate' | 'totp' | 'profile' | 'inspect'
+export type MappingRule = { username?: string; password?: string }
+export type MappingField = { key: string; label: string; type: string }
+export type DocumentOperation = 'mapping_inspect' | 'mapped_login' | 'login' | 'capture' | 'card' | 'generate' | 'totp' | 'profile' | 'inspect'
 export type DetectedContext = 'login' | 'totp' | 'generate' | 'card' | 'card_iframe' | 'profile' | 'none'
 export type DocumentPayload = { username?: string; password?: string; card?: CardData; totp?: string; profile?: ProfileData }
 export type DocumentResult = {
@@ -24,6 +26,7 @@ export type DocumentResult = {
   isNewPassword?: boolean
   generationLength?: number
   detected?: DetectedContext
+  mappingFields?: MappingField[]
 }
 
 // Serialized by scripting.executeScript. All runtime helpers are local: there
@@ -33,7 +36,8 @@ export function documentAction(
   operation: DocumentOperation,
   payload?: DocumentPayload | null,
   token?: string,
-  submitted?: HTMLFormElement,
+  submitted?: HTMLFormElement | null,
+  mapping?: MappingRule,
 ): DocumentResult {
   if (!isSecureContext || location.protocol !== 'https:' || location.origin !== origin || top !== self) {
     throw new Error('Document ou origine différente')
@@ -132,15 +136,20 @@ export function documentAction(
     })
 
   const otpPattern = /(?:^|[\s_-])(?:otp|totp|2fa|mfa|two.?factor|one.?time|verification.?code|auth.?code|passcode|code.?2fa|code.?securite)(?:$|[\s_-])/iu
+  // Generic one-time-code hints can also describe SMS, recovery or payment
+  // codes. Exclude explicit indications before considering a TOTP field.
+  const otpMetadata = (el: HTMLInputElement) => `${el.name} ${el.id} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''} ${Array.from(el.labels || [], label => label.textContent || '').join(' ')}`
+  const otpContext = (el: HTMLInputElement) => `${otpMetadata(el)} ${el.form?.name || ''} ${el.form?.id || ''} ${el.form?.getAttribute('aria-label') || ''} ${el.form?.getAttribute('action') || ''}`
+  const excludedOtp = (el: HTMLInputElement) => /(?:^|[\s_./-])(?:sms|recovery|backup.?code|transaction|payment|paiement|3d.?secure|3ds|card.?verification|récupération)(?:$|[\s_./-])/iu.test(otpContext(el))
   const isSingleOtpInput = (el: Control): el is HTMLInputElement => {
     if (!(el instanceof HTMLInputElement) || !writable(el)) return false
-    if (!['text', 'tel', 'number', 'password'].includes(el.type)) return false
+    if (!['text', 'tel', 'number', 'password'].includes(el.type) || el.maxLength === 1 || excludedOtp(el)) return false
     if (tokens(el).some((t) => t.startsWith('cc-')) || el.getAttribute('role') === 'searchbox') return false
     if (has(el, 'one-time-code')) return true
     if (el.type === 'password') return false
     const mt = meaningfulTokens(el)
     if (mt.length) return false
-    return otpPattern.test(`${el.name} ${el.id} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''}`)
+    return otpPattern.test(otpMetadata(el))
   }
   const findOtpSplitGroup = (pool: Control[]): HTMLInputElement[] => {
     const digits = pool.filter(
@@ -149,12 +158,13 @@ export function documentAction(
         writable(el) &&
         ['text', 'tel', 'number'].includes(el.type) &&
         el.maxLength === 1 &&
+        !excludedOtp(el) &&
         !tokens(el).some((t) => t.startsWith('cc-')) &&
         el.getAttribute('role') !== 'searchbox',
     )
     if (digits.length >= 6 && digits.length <= 8) {
       const forms = new Set(digits.map((d) => d.form))
-      if (forms.size === 1) return digits
+      if (forms.size === 1 && digits.some(el => has(el, 'one-time-code') || otpPattern.test(otpContext(el)))) return digits
     }
     return []
   }
@@ -223,6 +233,30 @@ export function documentAction(
     return { mode: 'inspect', detected: 'none' }
   }
 
+  const mappingKey = (el: HTMLInputElement) => {
+    const form = el.form
+    const action = new URL(form?.getAttribute('action') || location.href, location.href)
+    if (action.origin !== origin || action.username || action.password) return ''
+    if (form && form.getAttribute('method')?.toLowerCase() !== 'post'
+        && (form.getAttribute('method') !== null || !!form.getAttribute('action') || !!el.name)) return ''
+    if (!el.id && !el.name && !el.getAttribute('aria-label')) return ''
+    const key = JSON.stringify([location.pathname, form?.id || '', form?.name || '', action.pathname, form?.getAttribute('method') || '', el.id, el.name, el.type, el.autocomplete, el.getAttribute('aria-label') || ''])
+    return key.length <= 1024 ? key : ''
+  }
+  const mappingInputs = () => all.filter((el): el is HTMLInputElement => !Boolean(isSingleOtpInput(el)) && el instanceof HTMLInputElement && writable(el)
+      && ['text','email','tel','password'].includes(el.type) && !has(el,'new-password')
+      && !has(el,'one-time-code') && !tokens(el).some(t=>t.startsWith('cc-'))
+      && !/^(q|query|search|s)$/iu.test(el.name) && el.getAttribute('role') !== 'searchbox')
+  const mapped = operation === 'mapping_inspect' || operation === 'mapped_login'
+    ? mappingInputs().map(el=>({el,key:mappingKey(el)})).filter(item=>!!item.key) : []
+  const unique = mapped.filter(item=>mapped.filter(other=>other.key===item.key).length===1)
+  if (operation === 'mapping_inspect') {
+    const mappingFields = unique.slice(0,40).map(({el,key})=>({
+      key,type:el.type,label:(el.getAttribute('aria-label') || Array.from(el.labels || [], label=>label.textContent || '').join(' ') || el.name || el.id).trim().slice(0,128)
+    }))
+    return {mode:'mapping_inspect',mappingFields}
+  }
+
   const chooseForm = (eligible: Control[]) => {
     if (previous) return previous.form
     if (submitted) {
@@ -266,12 +300,25 @@ export function documentAction(
     return choices[0]
   }
 
-  if (operation === 'totp') {
+  if (operation === 'mapped_login') {
+    if (!mapping || (!mapping.username && !mapping.password) || mapping.username === mapping.password) throw new Error('Association de champs invalide')
+    const resolve = (key: string | undefined, role: 'username' | 'password') => {
+      if (!key) return undefined
+      const field = unique.find(item=>item.key===key)?.el
+      if (!field || (role === 'password') !== (field.type === 'password')) throw new Error('Champ associé absent ou modifié')
+      return field
+    }
+    username=resolve(mapping.username,'username')
+    password=resolve(mapping.password,'password')
+    fields=[username,password].filter((el):el is HTMLInputElement=>!!el)
+    form=fields[0].form
+    if (fields.some(el=>el.form!==form)) throw new Error('Les champs associés appartiennent à des formulaires différents')
+  } else if (operation === 'totp') {
     const singles = all.filter(isSingleOtpInput)
     const focusedSingle = singles.find((el) => el === active)
     if (focusedSingle || singles.length === 1) {
       const targetOtp = (previous?.fields[0] as HTMLInputElement | undefined) || focusedSingle || singles[0]
-      if (!targetOtp) throw new Error('Champ 2FA absent ou ambigu')
+      if (!targetOtp || !singles.includes(targetOtp)) throw new Error('Champ 2FA absent ou ambigu')
       form = targetOtp.form
       otpFields = [targetOtp]
       fields = [targetOtp]
@@ -418,7 +465,7 @@ export function documentAction(
       const methodOk =
         rawMethod !== null
           ? rawMethod.trim().toLowerCase() === 'post'
-          : rawAction === null || rawAction.trim() === ''
+          : operation !== 'card' && (rawAction === null || rawAction.trim() === '') && fields.every(el => !el.name)
       if (!safeDestination(rawAction || location.href) || !methodOk) {
         throw new Error('Destination du formulaire refusée')
       }

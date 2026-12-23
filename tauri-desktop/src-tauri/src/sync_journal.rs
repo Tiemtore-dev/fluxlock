@@ -131,6 +131,9 @@ pub(crate) fn valid_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok() && id.len() <= 36
 }
 pub(crate) fn columns(table: &str) -> Result<&'static [&'static str], String> {
+    if table == "vault_folders" {
+        return Ok(&["folder_uuid", "parent_id", "sealed_name"]);
+    }
     TABLES
         .iter()
         .find(|(name, _)| *name == table)
@@ -150,6 +153,11 @@ pub(crate) fn snapshot(table: &str, alias: &str) -> Result<String, String> {
     if table == "secure_notes" {
         args.push(format!("'updated_at',{alias}.updated_at"));
     }
+    if table=="secure_files" {
+        args.push(format!("'__imported_links',json((SELECT json_group_array(json_object('password_id',l.password_id,'note_id',l.note_id,'seal',l.seal,'uuid',e.entity_uuid)) FROM imported_attachment_links l LEFT JOIN sync_entities e ON e.user_id=l.user_id AND ((l.password_id IS NOT NULL AND e.entity_type='passwords' AND e.local_id=l.password_id) OR (l.note_id IS NOT NULL AND e.entity_type='secure_notes' AND e.local_id=l.note_id)) WHERE l.user_id={alias}.user_id AND l.file_id={alias}.id))"));
+    }
+    args.push(format!("'folder_id',{alias}.folder_id"));
+    args.push(format!("'folder_seal',{alias}.folder_seal"));
     args.push("'__root',(SELECT vault_crypto_id FROM crypto_metadata WHERE id=1)".into());
     let snapshot = format!("json_object({})", args.join(","));
     if matches!(
@@ -185,12 +193,14 @@ pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let version: i64 = sqlx::query_scalar("SELECT version FROM sync_schema WHERE id=1")
         .fetch_one(&mut *tx)
         .await?;
-    if version != 1 {
+    if version != 1 && version != 2 {
         return Err(sqlx::Error::Protocol(
             "Version de journal non prise en charge".into(),
         ));
     }
     for statement in [
+        "CREATE TABLE IF NOT EXISTS sync_group_control(id INTEGER PRIMARY KEY CHECK(id=1),ciphertext TEXT)",
+        "INSERT OR IGNORE INTO sync_group_control VALUES(1,NULL)",
         "CREATE TABLE IF NOT EXISTS sync_control(id INTEGER PRIMARY KEY CHECK(id=1),applying INTEGER NOT NULL CHECK(applying IN(0,1)))",
         "INSERT OR IGNORE INTO sync_control VALUES(1,0)",
         "CREATE TABLE IF NOT EXISTS sync_entities(entity_uuid TEXT PRIMARY KEY,user_id INTEGER NOT NULL,entity_type TEXT NOT NULL,local_id INTEGER,applied_op TEXT,conflict_reason TEXT,UNIQUE(user_id,entity_type,local_id))",
@@ -240,6 +250,8 @@ pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("CREATE INDEX IF NOT EXISTS sync_object_versions ON sync_oplog(entity_uuid,id)")
         .execute(&mut *tx)
         .await?;
+    initialize_folder_journal(&mut tx).await?;
+    sqlx::query("CREATE TABLE IF NOT EXISTS sync_folder_migration(version INTEGER PRIMARY KEY)").execute(&mut *tx).await?;
     for (table, cols) in TABLES {
         for (action, alias, kind) in [
             ("INSERT", "NEW", "UPSERT"),
@@ -255,11 +267,14 @@ pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
                 _ => "1",
             };
             let changed = if action == "UPDATE" {
-                format!("({} OR NOT EXISTS(SELECT 1 FROM sync_entities WHERE user_id=NEW.user_id AND entity_type='{table}' AND local_id=NEW.id))",cols.iter().map(|c|format!("NEW.{c} IS NOT OLD.{c}")).collect::<Vec<_>>().join(" OR "))
+                format!("({} OR NEW.folder_id IS NOT OLD.folder_id OR NEW.folder_seal IS NOT OLD.folder_seal OR (NEW.folder_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM sync_folder_migration WHERE version=1)) OR NOT EXISTS(SELECT 1 FROM sync_entities WHERE user_id=NEW.user_id AND entity_type='{table}' AND local_id=NEW.id))",cols.iter().map(|c|format!("NEW.{c} IS NOT OLD.{c}")).collect::<Vec<_>>().join(" OR "))
             } else {
                 "1".into()
             };
             let snap = snapshot(table, alias).map_err(sqlx::Error::Protocol)?;
+            let snap = if action == "UPDATE" {
+                format!("json_set({snap},'$.__folder_changed',CASE WHEN NEW.folder_id IS NOT OLD.folder_id THEN 1 ELSE 0 END)")
+            } else { snap };
             let trigger=format!("CREATE TRIGGER IF NOT EXISTS sync_{table}_{action}_v1 AFTER {action} ON {table} WHEN (SELECT applying FROM sync_control WHERE id=1)=0 AND ({valid}) AND {changed} BEGIN
                 SELECT CASE WHEN (SELECT count(*) FROM sync_heads WHERE entity_uuid={identity})>1 THEN RAISE(ABORT,'Résolvez le conflit de synchronisation avant de modifier cet objet') END;
                 INSERT OR IGNORE INTO sync_entities(entity_uuid,user_id,entity_type,local_id) VALUES(lower(hex(randomblob(16))),{alias}.user_id,'{table}',{alias}.id);
@@ -277,6 +292,16 @@ pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         // Idempotent initial inventory, with the same trigger as later writes.
         sqlx::query(&format!("UPDATE {table} SET id=id WHERE NOT EXISTS(SELECT 1 FROM sync_entities WHERE entity_type='{table}' AND user_id={table}.user_id AND local_id={table}.id)")).execute(&mut *tx).await?;
     }
+    // Re-publish already-filed records from databases predating folder replication.
+    let migrated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_folder_migration WHERE version=1)")
+        .fetch_one(&mut *tx).await?;
+    if !migrated {
+        for (table, _) in TABLES {
+            sqlx::query(&format!("UPDATE {table} SET folder_id=folder_id WHERE folder_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM sync_entities e WHERE e.user_id={table}.user_id AND e.entity_type='{table}' AND e.local_id={table}.id AND (SELECT count(*) FROM sync_heads h WHERE h.entity_uuid=e.entity_uuid)>1)"))
+                .execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT INTO sync_folder_migration VALUES(1)").execute(&mut *tx).await?;
+    }
     // Attachment links are finalized after the encrypted note row, in the same tx.
     let note_ids:Vec<(i64,i64)>=sqlx::query_as("SELECT local_id,user_id FROM sync_entities WHERE entity_type='secure_notes' AND local_id IS NOT NULL").fetch_all(&mut *tx).await?;
     for (id, user) in note_ids {
@@ -285,6 +310,31 @@ pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .map_err(sqlx::Error::Protocol)?;
     }
     tx.commit().await
+}
+
+async fn initialize_folder_journal(conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
+    for (action, alias, kind) in [("INSERT","NEW","UPSERT"),("UPDATE","NEW","UPSERT"),("DELETE","OLD","TOMBSTONE")] {
+        let changed = if action == "UPDATE" {
+            "AND (NEW.sealed_name IS NOT OLD.sealed_name OR NEW.parent_id IS NOT OLD.parent_id OR NOT EXISTS(SELECT 1 FROM sync_entities WHERE entity_uuid=NEW.id))"
+        } else { "" };
+        let snap = format!("json_object('user_id',{alias}.user_id,'folder_uuid',{alias}.id,'parent_id',{alias}.parent_id,'sealed_name',{alias}.sealed_name,'__root',(SELECT vault_crypto_id FROM crypto_metadata WHERE id=1))");
+        let trigger = format!("CREATE TRIGGER sync_vault_folders_{action}_v1 AFTER {action} ON vault_folders
+            WHEN (SELECT applying FROM sync_control WHERE id=1)=0 AND {alias}.id<>'default' {changed} BEGIN
+            SELECT CASE WHEN (SELECT count(*) FROM sync_heads WHERE entity_uuid={alias}.id)>1 THEN RAISE(ABORT,'Résolvez le conflit de synchronisation avant de modifier ce dossier') END;
+            INSERT OR IGNORE INTO sync_entities(entity_uuid,user_id,entity_type) VALUES({alias}.id,{alias}.user_id,'vault_folders');
+            SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM sync_entities WHERE entity_uuid={alias}.id AND user_id={alias}.user_id AND entity_type='vault_folders') THEN RAISE(ABORT,'Identité de dossier incohérente') END;
+            INSERT INTO sync_oplog(user_id,op_id,entity_type,entity_uuid,op_kind,hlc_timestamp,payload_json,signer_verifying_key,signature_mldsa65,wire_version,space_id,parents_json,source_snapshot)
+              VALUES({alias}.user_id,lower(hex(randomblob(16))),'vault_folders',{alias}.id,'{kind}',printf('%016x:00000000:local',CAST(strftime('%s','now') AS INTEGER)*1000),{snap},'','',1,(SELECT space_id FROM sync_schema WHERE id=1),COALESCE((SELECT json_group_array(op_id) FROM (SELECT op_id FROM sync_heads WHERE entity_uuid={alias}.id ORDER BY op_id)),'[]'),{snap});
+            DELETE FROM sync_heads WHERE entity_uuid={alias}.id;
+            INSERT INTO sync_heads SELECT {alias}.id,op_id FROM sync_oplog WHERE entity_uuid={alias}.id ORDER BY id DESC LIMIT 1;
+            UPDATE sync_entities SET applied_op=(SELECT op_id FROM sync_oplog WHERE entity_uuid={alias}.id ORDER BY id DESC LIMIT 1),conflict_reason=NULL WHERE entity_uuid={alias}.id;
+            END");
+        sqlx::query(&format!("DROP TRIGGER IF EXISTS sync_vault_folders_{action}_v1")).execute(&mut *conn).await?;
+        sqlx::query(&trigger).execute(&mut *conn).await?;
+    }
+    sqlx::query("UPDATE vault_folders SET sealed_name=sealed_name WHERE id<>'default' AND NOT EXISTS(SELECT 1 FROM sync_entities WHERE entity_uuid=vault_folders.id)")
+        .execute(conn).await?;
+    Ok(())
 }
 
 pub(crate) async fn finish_note(
@@ -560,6 +610,12 @@ pub(crate) async fn prepare_page(
                 crate::sync_blobs::verify(db, &row.op_id, key, size, &hash).await?;
                 payload.0["blob_sha256"] = serde_json::json!(hash);
                 payload.0["file_size"] = serde_json::json!(size);
+                if let Some(links)=crate::imported_attachments::wire_links(&raw,key)? { payload.0["imported_links"]=links; }
+            }
+            if row.op_kind != "TOMBSTONE" && row.entity_type != "vault_folders" {
+                if let Some(folder) = crate::folder_store::sync_membership(&row.entity_type, &raw, key)? {
+                    payload.0["folder"] = folder;
+                }
             }
             let raw_parents: Vec<String> =
                 serde_json::from_str(&row.parents_json).map_err(|_| err())?;
@@ -613,7 +669,13 @@ pub(crate) fn verify(
     op: &WireOp,
     store: &crate::transfer::trust_store::TrustStore,
     expected_space: &str,
+    authority: Option<&crate::sync_group::Authority>,
 ) -> Result<(), String> {
+    if let Some(authority) = authority {
+        if authority.genesis.group != expected_space || !authority.is_member(&op.signer) {
+            return Err("Signataire non admis ou révoqué dans le groupe".into());
+        }
+    }
     if op.version != 1
         || op.space != expected_space
         || !valid_id(&op.space)
@@ -631,6 +693,12 @@ pub(crate) fn verify(
         return Err(err());
     }
     columns(&op.table)?;
+    if op.table == "vault_folders" {
+        if !crate::folder_store::valid_folder_uuid(&op.object)
+            || (!op.deleted && op.payload["folder_uuid"].as_str() != Some(op.object.as_str())) {
+            return Err(err());
+        }
+    }
     let now = u64::try_from(chrono::Utc::now().timestamp_millis()).map_err(|_| err())?;
     if op.wall_ms > now.saturating_add(crate::transfer::vault_sync::MAX_HLC_DRIFT_MS) {
         return Err("Horloge du pair hors de la fenêtre autorisée".into());
@@ -643,7 +711,7 @@ pub(crate) fn verify(
         crate::sync_portable::validate(&op.table, &op.payload)?;
     }
     let bytes = op.signing_bytes()?;
-    if op.signer == store.device_verifying_key_b64()? {
+    if authority.is_some() || op.signer == store.device_verifying_key_b64()? {
         use base64::Engine;
         let vk = base64::engine::general_purpose::STANDARD
             .decode(&op.signer)
@@ -656,6 +724,14 @@ pub(crate) fn verify(
         }
     } else {
         store.verify_registry_sync(&op.signer, &bytes, &op.signature)?;
+    }
+    Ok(())
+}
+async fn verify_current(db: &Database, store: &crate::transfer::trust_store::TrustStore, op: &WireOp) -> Result<(), String> {
+    let authority = crate::sync_group::load(db, store).await?;
+    verify(op, store, &space(db).await?, authority.as_deref())?;
+    if authority.is_none() && op.signer != store.device_verifying_key_b64()? {
+        authorize_peer(db, store, &op.signer).await?;
     }
     Ok(())
 }
@@ -691,6 +767,7 @@ pub(crate) async fn authorize_peer(
     if !enabled {
         return Err("Synchronisation du contenu non autorisée pour cet appareil".into());
     }
+    crate::sync_group::authorize(db, store, peer).await?;
     Ok(())
 }
 pub(crate) async fn stage(
@@ -702,10 +779,7 @@ pub(crate) async fn stage(
     op: &WireOp,
 ) -> Result<u64, String> {
     authorize_peer(db, store, peer).await?;
-    verify(op, store, &space(db).await?)?;
-    if op.signer != store.device_verifying_key_b64()? {
-        authorize_peer(db, store, &op.signer).await?;
-    }
+    verify_current(db, store, op).await?;
     let encoded = op.encode()?;
     if let Some(cipher) = sqlx::query_scalar::<_, String>(
         "SELECT payload_json FROM sync_oplog WHERE op_id=? AND wire_version=2",
@@ -766,10 +840,7 @@ pub(crate) async fn promote(
     op: &WireOp,
 ) -> Result<(), String> {
     authorize_peer(db, store, peer).await?;
-    verify(op, store, &space(db).await?)?;
-    if op.signer != store.device_verifying_key_b64()? {
-        authorize_peer(db, store, &op.signer).await?;
-    }
+    verify_current(db, store, op).await?;
     if !op.deleted && op.table == "secure_files" {
         let size = op.payload["file_size"].as_u64().ok_or_else(err)?;
         let hash = op.payload["blob_sha256"]
@@ -823,6 +894,17 @@ pub(crate) async fn apply_value(
     op: &WireOp,
     files: &std::path::Path,
 ) -> Result<Option<crate::sync_blobs::Prepared>, String> {
+    if op.table == "vault_folders" {
+        crate::folder_store::sync_apply(conn, key, user, &op.object, (!op.deleted).then_some(&op.payload)).await?;
+        return Ok(None);
+    }
+    // Folder dependencies can arrive in a later journal page. Keep the version
+    // pending until its folder is authenticated and present.
+    if let Some(folder) = op.payload.get("folder").and_then(serde_json::Value::as_str) {
+        let present: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM vault_folders WHERE id=? AND user_id=?)")
+            .bind(folder).bind(user).fetch_one(&mut *conn).await.map_err(sql)?;
+        if !present { return Err("Dossier de cette fiche en attente de synchronisation".into()); }
+    }
     let mapped: Option<i64> = sqlx::query_scalar(
         "SELECT local_id FROM sync_entities WHERE entity_uuid=? AND user_id=? AND entity_type=?",
     )
@@ -867,6 +949,7 @@ pub(crate) async fn apply_value(
     let mut file = None;
     let id = match op.table.as_str() {
         "secure_files" => {
+            let owners=if let Some(links)=op.payload.get("imported_links") {Some(crate::imported_attachments::resolve_wire(conn,user,links).await?)}else{None};
             let size = op.payload["file_size"].as_u64().ok_or_else(err)?;
             let hash = op.payload["blob_sha256"].as_str().ok_or_else(err)?;
             let prepared =
@@ -882,6 +965,10 @@ pub(crate) async fn apply_value(
                 sqlx::query("INSERT INTO secure_files(user_id,filename,file_path,file_size,mime_type,integrity_hash) VALUES(?,'',?,?,?,?)").bind(user).bind(path).bind(size as i64).bind(mime).bind(hash).execute(&mut *conn).await.map_err(sql)?.last_insert_rowid()
             };
             crate::file_catalog::bind_in_transaction(conn, key, id, user, name).await?;
+            if let Some(owners)=owners {
+                sqlx::query("DELETE FROM imported_attachment_links WHERE user_id=? AND file_id=?").bind(user).bind(id).execute(&mut *conn).await.map_err(sql)?;
+                for owner in owners {crate::imported_attachments::link(conn,key,user,id,owner).await?;}
+            }
             file = Some(prepared);
             id
         }
@@ -907,6 +994,9 @@ pub(crate) async fn apply_value(
             crate::sync_portable::write_simple(conn, &op.table, &op.payload, key, user, id).await?
         }
     };
+    if let Some(folder) = op.payload.get("folder") {
+        crate::folder_store::assign(conn, key, user, &op.table, id, folder.as_str()).await?;
+    }
     sqlx::query("UPDATE sync_entities SET local_id=? WHERE entity_uuid=? AND user_id=?")
         .bind(id)
         .bind(&op.object)
@@ -942,7 +1032,7 @@ pub(crate) async fn apply_ready(
         for (seq, id) in rows {
             after = seq;
             let op = read_op(db, key, &id).await?;
-            verify(&op, store, &space(db).await?)?;
+            verify_current(db, store, &op).await?;
             let mut tx = db.pool.begin().await.map_err(sql)?;
             let mut missing = false;
             for parent in &op.parents {
@@ -1025,34 +1115,48 @@ pub(crate) async fn apply_ready(
     Ok(total)
 }
 
+// One rule for the UI hint and the authoritative transactional check.
+pub(crate) const SPACE_STARTED_QUERY: &str = "SELECT EXISTS(SELECT 1 FROM sync_oplog WHERE wire_version=2) OR EXISTS(SELECT 1 FROM sync_content_peers WHERE enabled=1) OR EXISTS(SELECT 1 FROM sync_schema WHERE version=2)";
+
+#[cfg(test)]
 pub(crate) async fn join_space(db: &Database, group: &str) -> Result<(), String> {
+    let mut tx = db.pool.begin().await.map_err(sql)?;
+    join_space_in_transaction(&mut tx, group).await?;
+    tx.commit().await.map_err(sql)
+}
+
+/// Adoption and peer consent must be committed by the same caller transaction.
+pub(crate) async fn join_space_in_transaction(
+    conn: &mut SqliteConnection,
+    group: &str,
+) -> Result<(), String> {
     if !valid_id(group) {
         return Err("Identifiant de groupe invalide".into());
     }
-    let mut tx = db.pool.begin().await.map_err(sql)?;
     let current: String = sqlx::query_scalar("SELECT space_id FROM sync_schema WHERE id=1")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await
         .map_err(sql)?;
     if current == group {
         return Ok(());
     }
-    let published:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_oplog WHERE wire_version=2) OR EXISTS(SELECT 1 FROM sync_content_peers WHERE enabled=1)").fetch_one(&mut *tx).await.map_err(sql)?;
+    let published: bool = sqlx::query_scalar(SPACE_STARTED_QUERY)
+        .fetch_one(&mut *conn).await.map_err(sql)?;
     if published {
         return Err("Ce coffre participe déjà à un groupe. Désactiver un pair ne permet pas de déplacer son historique dans un autre groupe.".into());
     }
     sqlx::query("UPDATE sync_schema SET space_id=?,instance_id=? WHERE id=1")
         .bind(group)
         .bind(uuid::Uuid::new_v4().to_string())
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await
         .map_err(sql)?;
     sqlx::query("UPDATE sync_oplog SET space_id=? WHERE wire_version=1")
         .bind(group)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await
         .map_err(sql)?;
-    tx.commit().await.map_err(sql)
+    Ok(())
 }
 
 pub(crate) async fn resolve(
@@ -1072,7 +1176,7 @@ pub(crate) async fn resolve(
     }
     let cipher:String=sqlx::query_scalar("SELECT payload_json FROM sync_oplog WHERE op_id=? AND user_id=? AND entity_uuid=? AND wire_version=2 AND processed=1").bind(chosen).bind(user).bind(object).fetch_one(&mut *tx).await.map_err(sql)?;
     let mut op: WireOp = serde_json::from_str(&open(&cipher, chosen, key)?).map_err(|_| err())?;
-    verify(&op, store, &space(db).await?)?;
+    verify_current(db, store, &op).await?;
     let previous = op.id.clone();
     op.id = uuid::Uuid::new_v4().to_string();
     op.parents = parents;

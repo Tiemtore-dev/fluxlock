@@ -13,6 +13,7 @@ pub struct Peer {
 #[derive(Serialize)]
 pub struct Status {
     space: String,
+    can_join_group: bool,
     peers: Vec<Peer>,
     versions: i64,
     unprepared: i64,
@@ -53,6 +54,10 @@ pub(crate) async fn content_sync_status_service(
         .map_err(journal::sql)?;
     Ok(Status {
         space: journal::space(db).await?,
+        can_join_group: !sqlx::query_scalar::<_, bool>(journal::SPACE_STARTED_QUERY)
+            .fetch_one(&db.pool)
+            .await
+            .map_err(journal::sql)?,
         peers: rows
             .into_iter()
             .map(
@@ -114,6 +119,14 @@ pub(crate) async fn configure_content_peer_service(
     if enabled && *state.isolation_mode.lock().await {
         return Err("Mode isolation activé".into());
     }
+    let group = group.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if !enabled && group.is_some() {
+        return Err("Désactiver un appareil ne permet pas de rejoindre un groupe".into());
+    }
+    let db = {
+        let database = state.db.lock().await;
+        crate::database::Database { pool: database.as_ref().ok_or("Coffre indisponible")?.pool.clone() }
+    };
     let manager = state.transfer_manager.lock().await;
     let tm = manager.as_ref().ok_or("Transferts indisponibles")?;
     {
@@ -126,14 +139,26 @@ pub(crate) async fn configure_content_peer_service(
         {
             return Err("Appareil non appairé".into());
         }
+        if enabled { crate::sync_group::authorize(&db, &store, &peer).await?; }
     }
     {
-        let database = state.db.lock().await;
-        let db = database.as_ref().ok_or("Coffre indisponible")?;
-        if let Some(group) = group.filter(|s| !s.trim().is_empty()) {
-            journal::join_space(db, group.trim()).await?;
+        let mut tx = db.pool.begin().await.map_err(journal::sql)?;
+        if let Some(group) = group {
+            if !journal::valid_id(group) {
+                return Err("Identifiant de groupe invalide".into());
+            }
+            let current: String = sqlx::query_scalar("SELECT space_id FROM sync_schema WHERE id=1")
+                .fetch_one(&mut *tx).await.map_err(journal::sql)?;
+            if current != group {
+                // The public locator is not evidence of a group administrator's approval.
+                // Keep existing groups/consents intact until an authenticated
+                // administrator decision can be checked by the admission flow.
+                return Err("L’adhésion nécessite une approbation vérifiée d’un administrateur du groupe. L’identifiant public seul ne suffit pas.".into());
+            }
+            journal::join_space_in_transaction(&mut tx, group).await?;
         }
-        sqlx::query("INSERT INTO sync_content_peers VALUES(?,?) ON CONFLICT(verifying_key) DO UPDATE SET enabled=excluded.enabled").bind(&peer).bind(enabled).execute(&db.pool).await.map_err(journal::sql)?;
+        sqlx::query("INSERT INTO sync_content_peers VALUES(?,?) ON CONFLICT(verifying_key) DO UPDATE SET enabled=excluded.enabled").bind(&peer).bind(enabled).execute(&mut *tx).await.map_err(journal::sql)?;
+        tx.commit().await.map_err(journal::sql)?;
     }
     if enabled {
         tm.trust_store.lock().await.set_sync_enabled(true)?;
@@ -424,6 +449,137 @@ pub(crate) async fn resolve_sync_conflict_service(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn group_fixture() -> (tempfile::TempDir, crate::AppState, VaultContext, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::vault::tests::state();
+        crate::vault::initialize(&state, dir.path()).await.unwrap();
+        let created = crate::vault::create(&state, crate::vault::CreateVaultRequest {
+            name: "Group boundary fixture".into(), username: "fixture".into(),
+            email: "fixture@example.test".into(), password: "synthetic group boundary master".into(),
+        }).await.unwrap();
+        let context = VaultContext { vault_id: created.vault.id, token: created.auth.token };
+        let remote_dir = tempfile::tempdir().unwrap();
+        let mut remote = crate::transfer::trust_store::TrustStore::load(remote_dir.path()).unwrap();
+        remote.unlock(&SecureKey::from_slice(&[94; 32])).unwrap();
+        let peer = remote.device_verifying_key_b64().unwrap();
+        state.transfer_manager.lock().await.as_ref().unwrap().trust_store.lock().await
+            .pair_device("Synthetic peer", &peer).unwrap();
+        *state.isolation_mode.lock().await = false;
+        (dir, state, context, peer)
+    }
+
+    // Regression: a disable request must never adopt another public group.
+    #[tokio::test]
+    async fn governed_group_must_not_fall_back_to_pairing_when_authority_is_corrupt() {
+        let (_dir, state, _context, peer) = group_fixture().await;
+        let database = state.db.lock().await;
+        let db = database.as_ref().unwrap();
+        sqlx::query("CREATE TABLE IF NOT EXISTS sync_group_control(id INTEGER PRIMARY KEY CHECK(id=1),ciphertext TEXT)")
+            .execute(&db.pool).await.unwrap();
+        sqlx::query("INSERT OR REPLACE INTO sync_group_control VALUES(1,'synthetic-corrupt-authority')")
+            .execute(&db.pool).await.unwrap();
+        sqlx::query("UPDATE sync_schema SET version=2 WHERE id=1").execute(&db.pool).await.unwrap();
+        sqlx::query("INSERT INTO sync_content_peers VALUES(?,1)").bind(&peer).execute(&db.pool).await.unwrap();
+        let manager = state.transfer_manager.lock().await;
+        let store = manager.as_ref().unwrap().trust_store.lock().await;
+        assert!(journal::authorize_peer(db, &store, &peer).await.is_err(),
+            "A paired peer cannot bypass missing or corrupt governed authority");
+    }
+
+    #[tokio::test]
+    async fn disabling_content_cannot_adopt_another_group() {
+        let (_dir, state, context, peer) = group_fixture().await;
+        let original = content_sync_status_service(&state, context.clone()).await.unwrap().space;
+        let other = "11111111-1111-4111-8111-111111111111".to_string();
+        let result = configure_content_peer_service(peer.clone(), false, Some(other), &state, context.clone()).await;
+        assert!(result.is_err(), "Disabling content must reject group adoption");
+        assert_eq!(content_sync_status_service(&state, context.clone()).await.unwrap().space, original);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_content_peers")
+            .fetch_one(&state.db.lock().await.as_ref().unwrap().pool).await.unwrap();
+        assert_eq!(count, 0);
+        configure_content_peer_service(peer, false, None, &state, context).await.unwrap();
+        crate::commands::session::lock_session(&state).await;
+    }
+
+    #[tokio::test]
+    async fn public_group_id_is_not_an_admission_authorization() {
+        let (_dir, state, context, peer) = group_fixture().await;
+        let original = content_sync_status_service(&state, context.clone()).await.unwrap().space;
+        let result = configure_content_peer_service(peer, true,
+            Some("44444444-4444-4444-8444-444444444444".into()), &state, context.clone()).await;
+        assert!(result.is_err(), "A public group ID cannot replace administrator approval");
+        let current = content_sync_status_service(&state, context).await.unwrap();
+        assert_eq!(current.space, original);
+        assert!(current.peers.is_empty());
+        crate::commands::session::lock_session(&state).await;
+    }
+
+    #[tokio::test]
+    async fn group_adoption_rolls_back_with_failed_consent_write() {
+        let (_dir, state, context, _peer) = group_fixture().await;
+        let database = state.db.lock().await;
+        let db = database.as_ref().unwrap();
+        db.create_password(1, "synthetic ciphertext", None, "synthetic ciphertext", None, None, None).await.unwrap();
+        let before: (String, String) = sqlx::query_as("SELECT space_id,instance_id FROM sync_schema")
+            .fetch_one(&db.pool).await.unwrap();
+        sqlx::query("CREATE TRIGGER synthetic_consent_failure BEFORE INSERT ON sync_content_peers BEGIN SELECT RAISE(ABORT,'synthetic write failure');END")
+            .execute(&db.pool).await.unwrap();
+        {
+            let mut tx = db.pool.begin().await.unwrap();
+            journal::join_space_in_transaction(&mut tx, "55555555-5555-4555-8555-555555555555").await.unwrap();
+            assert!(sqlx::query("INSERT INTO sync_content_peers VALUES('synthetic peer',1)")
+                .execute(&mut *tx).await.is_err());
+            tx.rollback().await.unwrap();
+        }
+        let after: (String, String) = sqlx::query_as("SELECT space_id,instance_id FROM sync_schema")
+            .fetch_one(&db.pool).await.unwrap();
+        assert_eq!(before, after);
+        let groups: Vec<String> = sqlx::query_scalar("SELECT DISTINCT space_id FROM sync_oplog")
+            .fetch_all(&db.pool).await.unwrap();
+        assert_eq!(groups, [before.0]);
+        assert_eq!(db.get_passwords(1).await.unwrap().len(), 1);
+        drop(database);
+        assert!(content_sync_status_service(&state, context).await.unwrap().can_join_group);
+        crate::commands::session::lock_session(&state).await;
+    }
+
+    // Consent writes fail without changing data or group configuration.
+    #[tokio::test]
+    async fn content_consent_is_atomic_and_rejects_unauthorized_changes() {
+        let (_dir, state, context, peer) = group_fixture().await;
+        let original = content_sync_status_service(&state, context.clone()).await.unwrap().space;
+        let target = original.as_str();
+        {
+            let database = state.db.lock().await;
+            let db = database.as_ref().unwrap();
+            db.create_password(1, "synthetic ciphertext", None, "synthetic ciphertext", None, None, None).await.unwrap();
+            sqlx::query("CREATE TRIGGER synthetic_consent_failure BEFORE INSERT ON sync_content_peers BEGIN SELECT RAISE(ABORT,'synthetic write failure');END")
+                .execute(&db.pool).await.unwrap();
+        }
+        assert!(configure_content_peer_service(peer.clone(), true, Some(target.into()), &state, context.clone()).await.is_err());
+        assert_eq!(content_sync_status_service(&state, context.clone()).await.unwrap().space, original);
+        {
+            let database = state.db.lock().await;
+            let db = database.as_ref().unwrap();
+            let groups: Vec<String> = sqlx::query_scalar("SELECT DISTINCT space_id FROM sync_oplog")
+                .fetch_all(&db.pool).await.unwrap();
+            assert_eq!(groups, [original.clone()]);
+            assert_eq!(db.get_passwords(1).await.unwrap().len(), 1);
+            sqlx::query("DROP TRIGGER synthetic_consent_failure").execute(&db.pool).await.unwrap();
+        }
+        // Invalid or unpaired input must not consume the initial group choice.
+        assert!(configure_content_peer_service("unknown peer".into(), true, Some(target.into()), &state, context.clone()).await.is_err());
+        assert!(configure_content_peer_service(peer.clone(), true, Some("bad".into()), &state, context.clone()).await.is_err());
+        configure_content_peer_service(peer.clone(), true, Some(format!("  {target}  ")), &state, context.clone()).await.unwrap();
+        assert_eq!(content_sync_status_service(&state, context.clone()).await.unwrap().space, target);
+        // Repeated consent for the same group is idempotent; moving is forbidden.
+        configure_content_peer_service(peer.clone(), true, Some(target.into()), &state, context.clone()).await.unwrap();
+        assert!(configure_content_peer_service(peer.clone(), true, Some("33333333-3333-4333-8333-333333333333".into()), &state, context.clone()).await.is_err());
+        configure_content_peer_service(peer, false, None, &state, context.clone()).await.unwrap();
+        assert_eq!(content_sync_status_service(&state, context).await.unwrap().space, target);
+        crate::commands::session::lock_session(&state).await;
+    }
 
     #[tokio::test]
     async fn content_sync_resumes_after_unlock_only_with_consent_and_without_isolation() {

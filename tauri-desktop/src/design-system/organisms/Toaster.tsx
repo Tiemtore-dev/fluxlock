@@ -1,3 +1,4 @@
+import { translate } from "../../lib/language"
 import React, { createContext, useCallback, useContext, useState } from 'react'
 import { CheckCircle, AlertTriangle, Info, XCircle, X } from 'lucide-react'
 
@@ -90,7 +91,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               </span>
               <button
                 type="button"
-                aria-label="Fermer la notification"
+                aria-label={translate("Fermer la notification")}
                 onClick={() => dismiss(t.id)}
                 style={{
                   background: 'none',

@@ -236,6 +236,7 @@ export interface VaultSyncStatus {
 }
 
 export interface SecureFile {
+  attachment_owners?: { kind: "passwords" | "secure_notes"; id: number }[]
   legacy_binding?: boolean
   id: number
   user_id: number
@@ -525,6 +526,10 @@ export interface ImportCsvResponse {
   skipped_count: number
   overwritten_count: number
   errors: string[]
+  incompatibilities?: string[]
+  available_files?: number
+  imported_files?: number
+  duplicate_files?: number
   message: string
 }
 
@@ -536,6 +541,12 @@ export interface ExportCsvResponse {
 }
 
 export const csvIO = {
+  archive: (masterPassword: string | null, archiveBase64: string, sourcePassword: string | null,
+    keyfileBase64: string | null, mode: 'preview' | 'import', entryActions: EntryAction[] | null) =>
+    invoke<ImportCsvResponse>('import_vault_archive', {
+      request: { master_password: masterPassword, archive_base64: archiveBase64, source_password: sourcePassword,
+        keyfile_base64: keyfileBase64, mode, entry_actions: entryActions },
+    }),
   /**
    * Preview CSV import: parse file, detect format, find duplicates.
    * Requires re-authentication (password or biometric).
@@ -570,9 +581,9 @@ export const csvIO = {
    * Export all passwords as CSV.
    * Requires re-authentication (password or biometric).
    */
-  export: (masterPassword: string | null) =>
+  export: (masterPassword: string | null, confirmPlaintext: boolean) =>
     invoke<ExportCsvResponse>('export_passwords_csv', {
-      request: { master_password: masterPassword },
+      request: { master_password: masterPassword, confirm_plaintext: confirmPlaintext },
     }),
 }
 
@@ -756,6 +767,7 @@ export interface TransferItemInfo {
 }
 
 export interface TransferStatus {
+  peer_verifying_key?: string | null
   transfer_id: string
   state: TransferState
   connection_method: string
@@ -779,14 +791,6 @@ export interface DiscoveredPeer {
   verified: boolean
 }
 
-export interface TrustedPeer {
-  name: string
-  fingerprint: string
-  trusted_since: string
-  last_seen: string
-  transfer_count: number
-}
-
 export interface SyncDeviceInfo {
   name: string
   verifying_key: string
@@ -806,6 +810,10 @@ export interface SyncPairingOffer {
 }
 
 export interface SyncPairingResult {
+  pending?: boolean
+  pairing_id?: string
+  safety_number?: string
+  device_verifying_key?: string
   success: boolean
   device_name: string
 }
@@ -838,15 +846,6 @@ export const transfer = {
   scanLocalNetwork: () =>
     invoke<DiscoveredPeer[]>('transfer_scan_local_network'),
 
-  getTrustedPeers: () =>
-    invoke<TrustedPeer[]>('transfer_get_trusted_peers'),
-
-  revokeTrust: (fingerprint: string) =>
-    invoke<boolean>('transfer_revoke_trust', { fingerprint }),
-
-  addTrust: (name: string, fingerprint: string) =>
-    invoke<boolean>('transfer_add_trusted_peer', { name, fingerprint }),
-
   getStatus: (transferId: string) =>
     invoke<TransferStatus | null>('transfer_get_status', { transferId }),
 
@@ -877,6 +876,9 @@ export const transfer = {
     invoke<SyncPairingOffer>('transfer_start_sync_pairing', { crossNetwork }),
 
   /** Rejoint un appairage sync — connexion + handshake PQC + échange de clés ML-DSA-65. */
+  confirmPairing: (pairingId: string, confirmed: boolean) =>
+    invoke<boolean>('transfer_confirm_pairing', { pairingId, confirmed }),
+
   joinSyncPairing: (wormholeCode: string) =>
     invoke<SyncPairingResult>('transfer_join_sync_pairing', { wormholeCode }),
 
@@ -902,6 +904,8 @@ export const vaults = {
 
 export interface ContentSyncStatus {
   space: string
+  /** Initial-history eligibility only; this never proves administrator approval. */
+  can_join_group: boolean
   peers: { key: string; last_success: string | null; last_error: string | null; remote_pending: number; remote_conflicts: number }[]
   versions: number
   unprepared: number
@@ -937,4 +941,91 @@ export const contentSync = {
   conflicts: (after?: string) => invoke<ContentConflict[]>('get_sync_conflicts', { after: after || null }),
   version: (id: string, reveal = false) => invoke<Record<string, unknown> | null>('get_sync_version', { id, reveal }),
   resolve: (object: string, chosen: string) => invoke<void>('resolve_sync_conflict', { object, chosen }),
+}
+
+export interface GroupMember { key: string; name: string; role: string; paired: boolean }
+export interface GroupStatus {
+  group: string; governed: boolean; own_key: string; role: string; creator: string | null; can_create: boolean
+  members: GroupMember[]
+  incoming: { peer: string; name: string; group: string; expires_in: number }[]
+  join: { peer: string; name: string; group: string; phase: string; creator: string | null; expires_in: number } | null
+  migration: { creator: string; members: GroupMember[]; approved: string[]; own_approved: boolean; expires_in: number } | null
+  notice: string | null
+}
+export type GroupAction = { type: 'create' | 'approve_creator' | 'cancel' | 'accept_join' }
+  | { type: 'propose_creator'; creator: string } | { type: 'request_join'; group: string; peer: string }
+  | { type: 'decide_join'; peer: string; accept: boolean } | { type: 'set_admin'; peer: string; admin: boolean }
+  | { type: 'revoke'; peer: string }
+export const groups = {
+  status: () => invoke<GroupStatus>('group_status'),
+  action: (action: GroupAction) => invoke<void>('group_action', { action }),
+}
+
+export type VisualOperation = 'transfer' | 'pairing' | 'group_join'
+export interface VisualTicket { id: string; binding: { version: number; session: string; operation: VisualOperation; issuer_name: string; issuer_hash: string }; expires_in: number }
+export const visual = {
+  groupCode: () => invoke<{ width: number; dark: number[]; expires_in: number }>('qr_group_code'),
+  offer: (sessionId: string) => invoke<{ width: number; dark: number[]; expires_in: number }>('qr_offer', { sessionId }),
+  begin: () => invoke<string>('qr_camera_begin'),
+  stop: (scanId: string) => invoke<void>('qr_camera_stop', { scanId }),
+  decode: (scanId: string, width: number, height: number, pixels: number[], operation: VisualOperation) => invoke<VisualRead | null>('qr_decode_frame', { scanId, width, height, pixels, operation }),
+  connect: (ticketId: string) => invoke<TransferConnection>('qr_connect_transfer', { ticketId }),
+  pair: (ticketId: string) => invoke<SyncPairingResult>('qr_join_pairing', { ticketId }),
+}
+
+export interface VisualGroup { group: string }
+export type VisualRead = { type: 'session'; ticket: VisualTicket } | { type: 'group'; group: VisualGroup }
+
+export interface SharingCard {
+  body: {
+    version: number
+    encryption_key: string
+    signing_key: string
+    encryption_fingerprint: string
+    signing_fingerprint: string
+    fingerprint: string
+  }
+  signature: string
+}
+export interface SharingIdentity {
+  id: string
+  alias: string
+  card: SharingCard
+  status: 'active' | 'unverified' | 'verified' | 'retired' | 'revoked'
+  own: boolean
+}
+export type IdentityAction =
+  | { action: 'generate' }
+  | { action: 'rotate' | 'revoke'; id: string }
+  | { action: 'import'; alias: string; card: string }
+  | { action: 'verify'; id: string; fingerprint: string }
+  | { action: 'replace'; id: string; card: string; fingerprint: string }
+
+export interface SharingSender {
+  fingerprint: string
+  alias: string | null
+  trust: 'verified' | 'unverified' | 'unknown' | 'retired' | 'revoked'
+  token_mode: boolean
+  package_kind: 'archive' | 'file'
+  package_digest: string
+}
+export type ShareItemKind = 'passwords' | 'password_totp' | 'totp_entries' | 'secure_files' | 'secure_notes' | 'payment_cards' | 'autofill_profiles' | 'identity_documents' | 'secure_keys' | 'passkeys'
+export interface ShareSelection { kind: ShareItemKind; id: number }
+export interface ShareCatalogueItem extends ShareSelection { title: string; available: boolean; reason: string | null }
+export interface ShareImportReport { imported: number; duplicates: number; incompatibilities: string[] }
+export const identitySharing = {
+  list: () => invoke<SharingIdentity[]>('sharing_identities'),
+  change: (action: IdentityAction) => invoke<SharingIdentity[]>('sharing_identity_action', { action }),
+  exportCard: (id: string, outputPath?: string) => invoke<string>('export_sharing_card', { id, outputPath }),
+  readCard: (inputPath: string) => invoke<string>('read_sharing_card', { inputPath }),
+  create: (fileId: number, recipients: string[], tokenMode: boolean, outputPath?: string) =>
+    invoke<{ path: string; token: string | null }>('create_identity_share', { fileId, recipients, tokenMode, outputPath }),
+  items: () => invoke<ShareCatalogueItem[]>('list_selective_share_items'),
+  createArchive: (items: ShareSelection[], recipients: string[], tokenMode: boolean, outputPath?: string) =>
+    invoke<{ path: string; token: string | null }>('create_selective_share', { items, recipients, tokenMode, outputPath }),
+  importArchive: (inputPath: string, expectedSender: string, expectedDigest: string, allowUnverified: boolean, token?: string) =>
+    invoke<ShareImportReport>('import_selective_share', { inputPath, expectedSender, expectedDigest, allowUnverified, token }),
+  inspect: (inputPath: string) => invoke<SharingSender>('inspect_identity_share', { inputPath }),
+  decrypt: (inputPath: string, outputPath: string | undefined, expectedSender: string, allowUnverified: boolean, token?: string) =>
+    invoke<string>('decrypt_identity_share', { inputPath, outputPath, expectedSender, allowUnverified, token }),
 }

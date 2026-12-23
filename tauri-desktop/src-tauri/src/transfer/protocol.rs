@@ -140,6 +140,8 @@ pub enum TransferMessage {
         code: u16,
         message: String,
     },
+    VisualSession { payload: Vec<u8> },
+
 }
 
 /// Item à transférer

@@ -460,6 +460,26 @@ pub fn authenticate_passkey_with_counter_policy(
     evidence: AuthenticatorEvidence,
     counter_policy: SignatureCounterPolicy,
 ) -> Result<PasskeyAssertion> {
+    authenticate_passkey_for_client(rp_id, credential_id_b64url, private_key_b64url, current_sign_count,
+        challenge_b64url, origin, user_handle_b64url, algorithm, evidence, counter_policy, None)
+}
+
+/// Android Credential Manager passes the client-data digest for a verified
+/// privileged browser. The caller must establish that trust before selecting
+/// this path. The ordinary browser path builds and hashes its own JSON.
+pub fn authenticate_passkey_for_client(
+    rp_id: &str,
+    credential_id_b64url: &str,
+    private_key_b64url: &str,
+    current_sign_count: u32,
+    challenge_b64url: &str,
+    origin: &str,
+    user_handle_b64url: Option<&str>,
+    algorithm: i32,
+    evidence: AuthenticatorEvidence,
+    counter_policy: SignatureCounterPolicy,
+    client_data_hash: Option<&[u8; 32]>,
+) -> Result<PasskeyAssertion> {
     validate_passkey_context(rp_id, origin, challenge_b64url)?;
     decode_webauthn_bytes(credential_id_b64url, 1, 1023)?;
     if let Some(handle) = user_handle_b64url {
@@ -477,7 +497,11 @@ pub fn authenticate_passkey_with_counter_policy(
     auth_data.extend_from_slice(&new_sign_count.to_be_bytes());
     let client_data = serde_json::to_vec(&serde_json::json!({"type":"webauthn.get","challenge":challenge_b64url,"origin":origin,"crossOrigin":false})).map_err(|_| invalid())?;
     let mut signed_payload = auth_data.clone();
-    signed_payload.extend_from_slice(&Sha256::digest(&client_data));
+    if let Some(hash) = client_data_hash {
+        signed_payload.extend_from_slice(hash);
+    } else {
+        signed_payload.extend_from_slice(&Sha256::digest(&client_data));
+    }
     let signature = match algorithm {
         -8 => {
             let private = Zeroizing::new(decode_webauthn_bytes(private_key_b64url, 32, 32)?);
@@ -522,7 +546,7 @@ pub fn authenticate_passkey_with_counter_policy(
         credential_id_b64url: credential_id_b64url.into(),
         rp_id: rp_id.into(),
         authenticator_data_b64url: URL_SAFE_NO_PAD.encode(auth_data),
-        client_data_json_b64url: URL_SAFE_NO_PAD.encode(client_data),
+        client_data_json_b64url: if client_data_hash.is_some() { URL_SAFE_NO_PAD.encode(b"{}") } else { URL_SAFE_NO_PAD.encode(client_data) },
         signature_b64url: URL_SAFE_NO_PAD.encode(signature),
         user_handle_b64url: user_handle_b64url.map(str::to_owned),
         new_sign_count,
@@ -545,6 +569,26 @@ mod tests {
             "https://example.test",
         )
         .unwrap()
+    }
+
+    #[test]
+    fn verified_platform_client_digest_is_signed_without_forging_client_data() {
+        let created=synthetic();
+        let challenge=URL_SAFE_NO_PAD.encode([5;32]);
+        let hash=[42u8;32];
+        let assertion=authenticate_passkey_for_client("example.test",&created.credential_id_b64url,
+            &created.private_key_b64url,0,&challenge,"https://example.test",Some(&created.user_handle_b64url),-8,
+            AuthenticatorEvidence::default(),SignatureCounterPolicy::Increment,Some(&hash)).unwrap();
+        assert_eq!(URL_SAFE_NO_PAD.decode(&assertion.client_data_json_b64url).unwrap(),b"{}");
+        let mut payload=URL_SAFE_NO_PAD.decode(&assertion.authenticator_data_b64url).unwrap();
+        payload.extend_from_slice(&hash);
+        let private=URL_SAFE_NO_PAD.decode(&created.private_key_b64url).unwrap();
+        let seed: [u8;32]=private.try_into().unwrap();
+        let pair=Ed25519KeyPair::from_bytes(&seed).unwrap();
+        let sig=ed25519_dalek::Signature::from_slice(&URL_SAFE_NO_PAD.decode(&assertion.signature_b64url).unwrap()).unwrap();
+        assert!(pair.public_key.verify_strict(&payload,&sig).is_ok());
+        payload[37]^=1;
+        assert!(pair.public_key.verify_strict(&payload,&sig).is_err());
     }
 
     #[test]

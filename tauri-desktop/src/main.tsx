@@ -7,8 +7,10 @@ import { useAuthStore } from './stores/authStore'
 import './index.css'
 import './design-system/dark.css'
 import { initializeAppearance } from './lib/appearance'
+import { initializeLanguage, useLanguage } from './lib/language'
 
 initializeAppearance()
+initializeLanguage()
 
 // Configuration React Query
 const queryClient = new QueryClient({
@@ -27,10 +29,16 @@ useAuthStore.subscribe((state, previous) => {
   }
 })
 
+// Refresh the rendered application when its locale changes, preserving component state.
+function LocalizedApp() {
+  useLanguage()
+  return location.pathname === '/autofill-auth' ? <AutofillAuthPage /> : <App />
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      {location.pathname === '/autofill-auth' ? <AutofillAuthPage /> : <App />}
+      <LocalizedApp />
     </QueryClientProvider>
   </React.StrictMode>,
 )

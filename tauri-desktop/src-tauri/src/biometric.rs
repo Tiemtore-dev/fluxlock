@@ -157,12 +157,12 @@ fn store_key_in_keychain(user_id: i64, credential_id: Option<uuid::Uuid>, key_b6
 /// Récupère la clé de chiffrement depuis le Keychain OS avec vérification biométrique
 /// Sur macOS : SecItemCopyMatching déclenche automatiquement Touch ID
 #[cfg(not(target_os = "android"))]
-fn get_key_from_keychain(user_id: i64, credential_id: Option<uuid::Uuid>) -> Result<String, String> {
+fn get_key_from_keychain(user_id: i64, credential_id: Option<uuid::Uuid>, reason: &str) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
         let account = std::ffi::CString::new(credential_account(user_id, credential_id))
             .map_err(|_| "Invalid account string".to_string())?;
-        let reason = std::ffi::CString::new("Déverrouillez FluXlock avec Touch ID")
+        let reason = std::ffi::CString::new(reason)
             .map_err(|_| "Invalid reason string".to_string())?;
 
         // A base64-encoded 32-byte vault key occupies 44 bytes including padding.
@@ -186,6 +186,7 @@ fn get_key_from_keychain(user_id: i64, credential_id: Option<uuid::Uuid>) -> Res
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "android")))]
     {
+        let _ = reason; // Verification already displayed the operation on this platform.
         let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &credential_account(user_id, credential_id))
             .map_err(|e| format!("Keychain entry error: {}", e))?;
         entry.get_password()
@@ -368,7 +369,7 @@ fn platform_is_available() -> bool {
         debug_log!("⚠️ Linux biometric: cannot determine username");
         return false;
     }
-    match std::process::Command::new("fprintd-list")
+    match std::process::Command::new("/usr/bin/fprintd-list")
         .arg(&username)
         .output()
     {
@@ -401,21 +402,27 @@ fn platform_get_type() -> String {
 fn platform_authenticate(_reason: &str) -> Result<(), String> {
     // Use fprintd-verify with a timeout to avoid hanging indefinitely.
     // fprintd-verify blocks waiting for the user to touch the sensor.
-    let child = std::process::Command::new("fprintd-verify")
+    let mut child = std::process::Command::new("/usr/bin/fprintd-verify")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("Impossible de lancer fprintd-verify : {}", e))?;
 
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    loop {
+        if child.try_wait().map_err(|_| "Vérification biométrique interrompue")?.is_some() { break; }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Vérification biométrique expirée".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let output = child
         .wait_with_output()
         .map_err(|e| format!("fprintd-verify erreur : {}", e))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    debug_log!("🔍 fprintd-verify stdout: {}", stdout);
-    debug_log!("🔍 fprintd-verify stderr: {}", stderr);
-
     if output.status.success() && stdout.contains("verify-match") {
         debug_log!("✅ Linux fingerprint authentication succeeded");
         Ok(())
@@ -722,6 +729,16 @@ fn authorized_enrollment(dir: &Path, target_username: &str) -> Result<BiometricE
 pub fn biometric_login(
     dir: &Path, target_username: &str, target_user_id: i64,
 ) -> Result<(i64, String, Vec<u8>), String> {
+    biometric_login_with_reason(dir, target_username, target_user_id, "Déverrouillez FluXlock")
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn biometric_login_with_reason(
+    dir: &Path, target_username: &str, target_user_id: i64, reason: &str,
+) -> Result<(i64, String, Vec<u8>), String> {
+    if reason.is_empty() || reason.len() > 1024 || reason.chars().any(char::is_control) {
+        return Err("Motif biométrique invalide".into());
+    }
     let enrollment = authorized_enrollment(dir, target_username)?;
     if enrollment.user_id != target_user_id {
         return Err("Biométrie non configurée pour ce compte.".into());
@@ -729,7 +746,7 @@ pub fn biometric_login(
     #[cfg(target_os = "macos")]
     {
         if let Some(id) = enrollment.compatibility_id {
-            let key = macos_compatibility::retrieve(enrollment.user_id, id)?;
+            let key = macos_compatibility::retrieve(enrollment.user_id, id, reason)?;
             with_runtime(dir, |runtime| runtime.failed_attempts = 0);
             return Ok((enrollment.user_id, enrollment.username, key.to_vec()));
         }
@@ -740,7 +757,7 @@ pub fn biometric_login(
 
     // The macOS keychain prompts once when it releases the protected item.
     #[cfg(not(target_os = "macos"))]
-    if let Err(error) = platform_authenticate("Déverrouillez FluXlock") {
+    if let Err(error) = platform_authenticate(reason) {
         let attempts = with_runtime(dir, |runtime| {
             runtime.failed_attempts += 1;
             runtime.failed_attempts
@@ -754,7 +771,7 @@ pub fn biometric_login(
         return Err(error);
     }
 
-    let key_b64 = Zeroizing::new(get_key_from_keychain(enrollment.user_id, enrollment.credential_id)?);
+    let key_b64 = Zeroizing::new(get_key_from_keychain(enrollment.user_id, enrollment.credential_id, reason)?);
     let key = general_purpose::STANDARD.decode(key_b64.as_bytes())
         .map_err(|_| "Clé biométrique invalide.".to_string())?;
     with_runtime(dir, |runtime| runtime.failed_attempts = 0);

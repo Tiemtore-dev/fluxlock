@@ -1,3 +1,4 @@
+import { translate } from "../../lib/language"
 import React from 'react'
 import { Eye, EyeOff, Copy, Check } from 'lucide-react'
 
@@ -47,8 +48,8 @@ export function PasswordField({ value, revealed, onToggleReveal, onCopy, copied 
           borderRadius: 'var(--radius-sm)',
           transition: `color var(--transition-fast)`,
         }}
-        aria-label={revealed ? 'Masquer le mot de passe' : 'Révéler le mot de passe'}
-        title={revealed ? 'Masquer' : 'Révéler'}
+        aria-label={revealed ? translate("Masquer le mot de passe") : translate("Révéler le mot de passe")}
+        title={revealed ? translate("Masquer") : translate("Révéler")}
       >
         {revealed ? <EyeOff size={16} /> : <Eye size={16} />}
       </button>
@@ -65,8 +66,8 @@ export function PasswordField({ value, revealed, onToggleReveal, onCopy, copied 
           borderRadius: 'var(--radius-sm)',
           transition: `color var(--transition-fast)`,
         }}
-        aria-label="Copier le mot de passe"
-        title="Copier"
+        aria-label={translate("Copier le mot de passe")}
+        title={translate("Copier")}
       >
         {copied ? <Check size={16} /> : <Copy size={16} />}
       </button>

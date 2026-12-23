@@ -7,6 +7,7 @@
   <script src="theme.js"></script>
   <link rel="icon" href="icons/32.png">
   <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="dark-palette.css">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
@@ -38,6 +39,7 @@
       <div class="header-tools">
         <button id="open-sidepanel" class="icon-button" type="button" title="Épingler dans le panneau latéral" aria-label="Épingler dans le panneau latéral" hidden><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button>
         <label class="theme-control"><span class="visually-hidden">Apparence</span><select id="appearance" aria-label="Apparence"><option value="system">Système</option><option value="light">Clair</option><option value="dark">Sombre</option></select></label>
+        <label class="theme-control"><span class="visually-hidden">Couleur d’accent</span><select id="accent-color" aria-label="Couleur d’accent"><option value="default">Par défaut</option><option value="ocean">Océan</option><option value="amethyst">Améthyste</option><option value="sunset">Crépuscule</option></select></label>
       </div>
     </header>
     <main id="main" tabindex="-1">
@@ -126,9 +128,29 @@
         </nav>
       </section>
 
+      <section id="history-panel" class="related-panel" hidden>
+        <strong>Historique local de cette origine</strong>
+        <div id="history-items" class="account-list"></div>
+        <input id="history-secret" class="select-input" type="password" readonly hidden aria-label="Mot de passe choisi">
+        <button id="history-reveal-value" class="button button-secondary" type="button" hidden>Afficher le mot de passe</button>
+      </section>
+
+      <section id="mapping-editor" class="related-panel" hidden>
+        <strong>Associer les champs</strong>
+        <p id="mapping-account"></p>
+        <label class="field-label" for="mapping-username">Identifiant</label>
+        <select id="mapping-username" class="select-input"></select>
+        <label class="field-label" for="mapping-password">Mot de passe</label>
+        <select id="mapping-password" class="select-input"></select>
+        <button id="save-mapping" class="button button-primary" type="button">Mémoriser cette association</button>
+      </section>
+
       <div class="actions">
         <button id="start" class="button button-primary" type="button"><svg class="icon" aria-hidden="true"><use id="start-icon" href="#i-arrow"/></svg><span id="start-label">Autoriser dans FluXlock</span></button>
         <button id="start-password" class="text-button password-alternative" type="button" hidden>Utiliser le mot de passe maître</button>
+        <button id="accept-passkey-offer" class="button button-primary" type="button" hidden>Utiliser FluXlock</button>
+        <button id="accept-passkey-master" class="text-button password-alternative" type="button" hidden>Utiliser le mot de passe maître</button>
+        <button id="decline-passkey-offer" class="button button-secondary" type="button" hidden>Autre authentificateur</button>
         <button id="confirm" class="button button-primary" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Confirmer cette empreinte</button>
       </div>
 
@@ -167,6 +189,8 @@
           </div>
           <h2>Actions complémentaires</h2>
           <div class="actions">
+            <button id="start-history" class="button button-secondary" type="button">Historique des mots de passe et brouillons</button>
+            <button id="start-mapping" class="button button-secondary" type="button">Associer les champs d’un formulaire</button>
             <button id="start-passkey" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>Passkeys pour ce site</span></button>
             <button id="start-card" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-card"/></svg><span>Remplir une carte bancaire</span></button>
             <button id="start-card-copy" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copie masquée carte (Stripe / iframe)</span></button>
@@ -174,8 +198,10 @@
             <button id="save-captured" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Enregistrer le mot de passe saisi</span></button>
             <button id="generate" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg><span>Créer un mot de passe fort</span></button>
           </div>
+          <h2>Propositions de connexion</h2>
+          <button id="toggle-automatic" class="button button-secondary" type="button">Désactiver les propositions sur ce site</button>
           <h2>Propositions d’enregistrement</h2>
-          <p id="watch-description">Autorisez ce site si vous souhaitez une proposition après avoir envoyé un formulaire de connexion.</p>
+          <p id="watch-description">FluXlock peut proposer l’enregistrement après un formulaire de connexion.</p>
           <button id="enable-watch" class="button button-secondary" type="button">Activer pour ce site</button>
           <button id="disable-watch" class="button button-secondary" type="button" hidden>Désactiver pour ce site</button>
           <h2>Connecter ce navigateur</h2><p>Ouvrez FluXlock et déverrouillez le coffre à connecter.</p>

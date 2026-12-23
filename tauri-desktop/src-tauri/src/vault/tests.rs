@@ -570,3 +570,230 @@ async fn missing_last_vault_does_not_recreate_data_or_block_other_vaults() {
     assert!(select(&state, &a).await.is_err());
     assert_eq!(select(&state, &b).await.unwrap().id, b);
 }
+
+#[tokio::test]
+async fn restore_service_preserves_safety_archive_and_creates_independent_vault() {
+    use crate::commands::{RestoreBackupRequest, RestoreMode};
+    let dir = tempfile::tempdir().unwrap();
+    let state = state();
+    initialize(&state, dir.path()).await.unwrap();
+    let a = create(&state, request("Source", "fixture source password")).await.unwrap();
+    add_password(&state, &context(&a), "Archive content").await;
+    let source_folder = {
+        let user = crate::validate_session(&state).await.unwrap();
+        let key = crate::get_or_fetch_vault_key(&state, user).await.unwrap();
+        let guard = state.db.lock().await;
+        let db = guard.as_ref().unwrap();
+        let record = db.get_passwords(user).await.unwrap()[0].id;
+        let mut tx = db.pool.begin().await.unwrap();
+        let folder = crate::folder_store::ensure_path(&mut tx, &key, user, &["Travail", "Projets"]).await.unwrap().unwrap();
+        crate::folder_store::assign(&mut tx, &key, user, "passwords", record, Some(&folder)).await.unwrap();
+        tx.commit().await.unwrap();
+        folder
+    };
+    let archive = {
+        let guard = state.db.lock().await;
+        crate::backup_manager::create_backup_for_vault(guard.as_ref().unwrap(), &state.data_dir.lock().await.as_ref().unwrap().join("files"), "fixture source password", "same-user", &dir.path().join("archives"), Some(&a.vault)).await.unwrap()
+    };
+    lock(&state).await;
+    let b = create(&state, request("Destination", "fixture destination password")).await.unwrap();
+    add_password(&state, &context(&b), "Destination content").await;
+    let request = |mode| RestoreBackupRequest { mode, new_vault_name: Some("Imported".into()), backup_path: archive.to_string_lossy().into_owned(), master_password: "fixture source password".into(), current_password: "fixture destination password".into() };
+    let result = crate::commands::backup::restore_backup_service(request(RestoreMode::NewVault), &state, None, Some(archive.canonicalize().unwrap()), context(&b)).await.unwrap();
+    let independent = result.new_vault_id.unwrap();
+    assert_ne!(independent, a.vault.id);
+    assert_ne!(independent, b.vault.id);
+    assert_eq!(state.selected_vault.lock().await.as_ref().unwrap().descriptor.id, b.vault.id);
+    let restored = Database::new(&dir.path().join("vaults").join(&independent).join("sv.db")).await.unwrap();
+    assert_eq!(restored.get_passwords(1).await.unwrap().len(), 1);
+    let restored_folder: String = sqlx::query_scalar("SELECT folder_id FROM passwords").fetch_one(&restored.pool).await.unwrap();
+    assert_eq!(restored_folder, source_folder);
+    restored.pool.close().await;
+    let result = crate::commands::backup::restore_backup_service(request(RestoreMode::Replace), &state, None, Some(archive.canonicalize().unwrap()), context(&b)).await.unwrap();
+    let safety = result.safety_backup_path.unwrap();
+    let replaced = Database::new(&dir.path().join("vaults").join(&b.vault.id).join("sv.db")).await.unwrap();
+    let restored_folder: String = sqlx::query_scalar("SELECT folder_id FROM passwords").fetch_one(&replaced.pool).await.unwrap();
+    assert_eq!(restored_folder, source_folder);
+    replaced.pool.close().await;
+    let previous = dir.path().join("safety-restored");
+    fs::create_dir(&previous).unwrap();
+    crate::backup_manager::restore_backup(Path::new(&safety), "fixture destination password", &previous.join("sv.db"), &previous.join("files")).await.unwrap();
+    let previous_db = Database::new(&previous.join("sv.db")).await.unwrap();
+    let row = previous_db.get_passwords(1).await.unwrap().remove(0);
+    let owner = previous_db.get_vault_owner().await.unwrap().unwrap();
+    let salt = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &owner.crypto_salt).unwrap();
+    let key = crate::crypto::derive_encryption_key_from_password_secure("fixture destination password", &salt).unwrap();
+    let root = crate::password_store::migrate(&previous_db,&key,1).await.unwrap();
+    assert_eq!(crate::password_store::decrypt(&row, &root, "title", &row.title, &key).unwrap(), "Destination content");
+    previous_db.pool.close().await;
+}
+
+#[tokio::test]
+async fn plaintext_csv_export_requires_confirmation_and_fresh_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state();
+    initialize(&state, dir.path()).await.unwrap();
+    let vault = create(&state, request("Export", "fixture export password")).await.unwrap();
+    add_password(&state, &context(&vault), "Export content").await;
+    let export = |confirm, password: &str| crate::commands::ExportCsvRequest { confirm_plaintext: confirm, master_password: Some(password.into()) };
+    assert!(crate::commands::export_passwords_csv_service(export(false,"fixture export password"), &state, context(&vault)).await.is_err());
+    assert!(crate::commands::export_passwords_csv_service(export(true,"wrong"), &state, context(&vault)).await.is_err());
+    let result = crate::commands::export_passwords_csv_service(export(true,"fixture export password"), &state, context(&vault)).await.unwrap();
+    assert!(result.csv_content.contains("totp_secret"));
+    assert!(result.csv_content.contains("synthetic password"));
+}
+
+
+#[tokio::test]
+async fn source_import_service_reauthenticates_and_preserves_nested_and_empty_folders() {
+    use crate::commands::{ImportCsvRequest, EntryAction};
+    let dir = tempfile::tempdir().unwrap();
+    let state = state();
+    initialize(&state, dir.path()).await.unwrap();
+    let vault = create(&state, request("Import", "fixture import password")).await.unwrap();
+    let json = r#"{"encrypted":false,"folders":[{"id":"a","name":"Travail/Projet"},{"id":"b","name":"Travail/Vide"}],"items":[{"type":1,"name":"login","folderId":"a","login":{"username":"alice","password":"synthetic","totp":"JBSWY3DPEHPK3PXP"}},{"type":2,"name":"note","folderId":"a","notes":"note fixture"}]}"#;
+    let request = |password: &str, mode: &str| ImportCsvRequest {
+        master_password: Some(password.into()), csv_content: json.into(), source_format: Some("bitwarden".into()),
+        mode: mode.into(), entry_actions: (mode == "import").then(|| vec![
+            EntryAction { index: 0, action: "import".into(), overwrite_id: None },
+            EntryAction { index: 1, action: "import".into(), overwrite_id: None },
+        ]),
+    };
+    assert!(crate::commands::import_passwords_csv_service(request("wrong", "preview"), &state, context(&vault)).await.is_err());
+    let preview = crate::commands::import_passwords_csv_service(request("fixture import password", "preview"), &state, context(&vault)).await.unwrap();
+    assert_eq!(preview.new_count, 2);
+    let report = crate::commands::import_passwords_csv_service(request("fixture import password", "import"), &state, context(&vault)).await.unwrap();
+    assert_eq!(report.imported_count, 2);
+    let user = crate::validate_session(&state).await.unwrap();
+    let key = crate::get_or_fetch_vault_key(&state, user).await.unwrap();
+    let guard = state.db.lock().await;
+    let db = guard.as_ref().unwrap();
+    let folder_count: i64 = sqlx::query_scalar("SELECT count(*) FROM vault_folders WHERE id<>'default'").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(folder_count, 3);
+    let password: String = sqlx::query_scalar("SELECT folder_id FROM passwords").fetch_one(&db.pool).await.unwrap();
+    let note: String = sqlx::query_scalar("SELECT folder_id FROM secure_notes").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(password, note);
+    crate::folder_store::validate_restored(db, &key, user).await.unwrap();
+}
+
+#[tokio::test]
+async fn direct_archive_service_imports_files_chiffrés_and_reauthenticates() {
+    use crate::commands::{ImportArchiveRequest, EntryAction};
+    use base64::Engine;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state();
+    initialize(&state, dir.path()).await.unwrap();
+    let vault = create(&state, request("Archive", "fixture import password")).await.unwrap();
+    let json = br#"{"encrypted":false,"folders":[{"id":"a","name":"Work/Project"}],"items":[{"type":1,"name":"Fixture","folderId":"a","login":{"username":"a","password":"synthetic","totp":"JBSWY3DPEHPK3PXP"}}]}"#;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    use std::io::Write;
+    for (name, bytes) in [("data.json", json.as_slice()),("attachments/Fixture/document.txt", b"synthetic attachment".as_slice())] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    let archive_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let request = |master: &str, mode: &str| ImportArchiveRequest {
+        master_password: Some(master.into()), archive_base64: archive_base64.clone(), source_password: None, keyfile_base64: None,
+        mode: mode.into(), entry_actions: (mode == "import").then(|| vec![EntryAction {index:0,action:"import".into(),overwrite_id:None}]),
+    };
+    assert!(crate::commands::import_vault_archive_service(request("wrong","preview"), &state, context(&vault)).await.is_err());
+    let preview = crate::commands::import_vault_archive_service(request("fixture import password","preview"), &state, context(&vault)).await.unwrap();
+    assert_eq!(preview.available_files,1);
+    assert_eq!(preview.new_count,1);
+    let imported = crate::commands::import_vault_archive_service(request("fixture import password","import"), &state, context(&vault)).await.unwrap();
+    assert_eq!(imported.imported_count,1);
+    assert_eq!(imported.imported_files,1);
+    let mut repeat = request("fixture import password","import");
+    repeat.entry_actions = Some(vec![EntryAction {index:0,action:"skip".into(),overwrite_id:None}]);
+    let repeated = crate::commands::import_vault_archive_service(repeat, &state, context(&vault)).await.unwrap();
+    assert_eq!(repeated.duplicate_files,1);
+    assert_eq!(repeated.imported_files,0);
+    let user = crate::validate_session(&state).await.unwrap();
+    let key = crate::get_or_fetch_vault_key(&state,user).await.unwrap();
+    let guard = state.db.lock().await;
+    let db = guard.as_ref().unwrap();
+    let files = db.get_secure_files(user).await.unwrap();
+    assert_eq!(files.len(),1);
+    let stored = &files[0];
+    let mut plaintext = Vec::new();
+    crate::file_catalog::decrypt_into(stored, std::path::Path::new(&stored.file_path), &key, &mut plaintext).unwrap();
+    assert_eq!(plaintext,b"synthetic attachment");
+    let password_id = db.get_passwords(user).await.unwrap()[0].id;
+    let links = crate::imported_attachments::all(db,&key,user).await.unwrap();
+    assert_eq!(links,vec![(stored.id,("passwords",password_id))]);
+    assert!(crate::imported_attachments::all(db,&key,user+1).await.unwrap().is_empty());
+    assert!(sqlx::query("UPDATE imported_attachment_links SET password_id=? WHERE file_id=?").bind(password_id+10_000).bind(stored.id).execute(&db.pool).await.is_err());
+    assert!(!std::fs::read(&stored.file_path).unwrap().windows(plaintext.len()).any(|w| w == plaintext));
+    crate::folder_store::validate_restored(db,&key,user).await.unwrap();
+    sqlx::query("UPDATE imported_attachment_links SET seal='altered' WHERE file_id=?").bind(stored.id).execute(&db.pool).await.unwrap();
+    assert!(crate::imported_attachments::all(db,&key,user).await.is_err());
+}
+
+#[tokio::test]
+async fn direct_kdbx_service_restores_real_keepass_groups_and_attachments() {
+    use crate::commands::{ImportArchiveRequest, EntryAction};
+    use base64::Engine;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state();
+    initialize(&state, dir.path()).await.unwrap();
+    let vault = create(&state, request("KeePass", "fixture destination password")).await.unwrap();
+    let archive_base64 = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../../tests/fixtures/keepass/test_db_kdbx3_with_attachments.kdbx"));
+    let request = |mode: &str, actions: Option<Vec<EntryAction>>| ImportArchiveRequest {
+        master_password: Some("fixture destination password".into()),
+        archive_base64: archive_base64.clone(),
+        source_password: Some("demopass".into()), keyfile_base64: None,
+        mode: mode.into(), entry_actions: actions,
+    };
+    let preview = crate::commands::import_vault_archive_service(request("preview", None), &state, context(&vault)).await.unwrap();
+    assert_eq!(preview.detected_format, "KeePass KDBX");
+    assert!(preview.available_files > 0);
+    let actions = preview.entries.unwrap().into_iter().filter(|entry| entry.parse_error.is_none()).map(|entry| EntryAction {
+        index: entry.index, action: "import".into(), overwrite_id: None,
+    }).collect::<Vec<_>>();
+    assert_eq!(actions.len(), 2);
+    let imported = crate::commands::import_vault_archive_service(request("import", Some(actions)), &state, context(&vault)).await.unwrap();
+    assert_eq!(imported.imported_count, 2);
+    assert!(imported.imported_files > 0);
+    assert_eq!(imported.error_count, 0);
+    let user = crate::validate_session(&state).await.unwrap();
+    let key = crate::get_or_fetch_vault_key(&state,user).await.unwrap();
+    let guard = state.db.lock().await;
+    let db = guard.as_ref().unwrap();
+    let files = db.get_secure_files(user).await.unwrap();
+    let file = files.iter().find(|file| crate::file_catalog::read_metadata(file,&key).unwrap().filename=="a.txt").unwrap();
+    let mut clear = Vec::new();
+    crate::file_catalog::decrypt_into(file,std::path::Path::new(&file.file_path),&key,&mut clear).unwrap();
+    assert_eq!(clear,b"alpha");
+    let mut conn = db.pool.acquire().await.unwrap();
+    let tree = crate::folder_store::load(&mut conn,&key,user).await.unwrap();
+    let folder = crate::folder_store::membership(&mut conn,&key,user,"secure_files",file.id).await.unwrap().unwrap();
+    assert!(tree.iter().any(|f| f.id==folder));
+}
+
+#[tokio::test]
+async fn encrypted_provider_imports_through_authenticated_service() {
+    use crate::commands::{ImportArchiveRequest, EntryAction};
+    use base64::Engine;
+    let dir=tempfile::tempdir().unwrap(); let state=state(); initialize(&state,dir.path()).await.unwrap();
+    let vault=create(&state,request("Encrypted Imports","destination password fixture")).await.unwrap();
+    let raw_key=base64::engine::general_purpose::STANDARD.encode((0u8..64).collect::<Vec<_>>());
+    for (bytes,credential,label) in [
+        (include_bytes!("../../../tests/fixtures/encrypted-imports/synthetic-argon2d.dash").as_slice(),"a","Dashlane DASH"),
+        (include_bytes!("../../../tests/fixtures/encrypted-imports/synthetic-account-restricted.json").as_slice(),raw_key.as_str(),"Bitwarden JSON lié au compte"),
+        (include_bytes!("../../../tests/fixtures/encrypted-imports/bitwarden_encrypted_export.json").as_slice(),"a","Bitwarden JSON chiffré"),
+        (include_bytes!("../../../tests/fixtures/encrypted-imports/keepassxc-opvault.zip").as_slice(),"a","1Password OPVault"),
+    ] {
+        let archive_base64=base64::engine::general_purpose::STANDARD.encode(bytes);
+        let req=|source:&str,mode:&str,actions:Option<Vec<EntryAction>>| ImportArchiveRequest{master_password:Some("destination password fixture".into()),archive_base64:archive_base64.clone(),source_password:Some(source.into()),keyfile_base64:None,mode:mode.into(),entry_actions:actions};
+        assert!(crate::commands::import_vault_archive_service(req("wrong","preview",None),&state,context(&vault)).await.is_err());
+        let preview=crate::commands::import_vault_archive_service(req(credential,"preview",None),&state,context(&vault)).await.unwrap_or_else(|e|panic!("{label}: {e}"));
+        assert_eq!(preview.detected_format,label);
+        let actions=preview.entries.unwrap().into_iter().filter(|e|!e.is_duplicate&&e.parse_error.is_none()).map(|e|EntryAction{index:e.index,action:"import".into(),overwrite_id:None}).collect();
+        let result=crate::commands::import_vault_archive_service(req(credential,"import",Some(actions)),&state,context(&vault)).await.unwrap();
+        assert!(result.imported_count>0,"{label}");
+    }
+    let user=crate::validate_session(&state).await.unwrap();let key=crate::get_or_fetch_vault_key(&state,user).await.unwrap();let guard=state.db.lock().await;let db=guard.as_ref().unwrap();
+    let links=crate::imported_attachments::all(db,&key,user).await.unwrap();assert!(!links.is_empty());
+    for (file,owner) in links { assert_eq!(owner.0,"passwords"); assert!(db.get_secure_files(user).await.unwrap().iter().any(|f|f.id==file)); }
+}

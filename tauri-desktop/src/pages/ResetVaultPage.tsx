@@ -1,3 +1,4 @@
+import { translate } from "../lib/language"
 import { removeAndroidBiometricEnrollment } from '../lib/biometric-enrollment'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -7,8 +8,6 @@ import { WorkspacePage } from '../design-system/layouts'
 import { Button, Input } from '../design-system/atoms'
 import { useAuthStore } from '../stores/authStore'
 
-const CONFIRMATION = 'SUPPRIMER TOUT'
-
 export default function ResetVaultPage() {
   const navigate = useNavigate()
   const clearAuth = useAuthStore((state) => state.clearAuth)
@@ -17,7 +16,8 @@ export default function ResetVaultPage() {
   const [password, setPassword] = useState('')
   const [isResetting, setIsResetting] = useState(false)
   const [error, setError] = useState('')
-  const ready = confirmText === CONFIRMATION && !!password && !isResetting
+  const confirmation = translate("SUPPRIMER TOUT")
+  const ready = confirmText === confirmation && !!password && !isResetting
 
   async function reset(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -38,15 +38,15 @@ export default function ResetVaultPage() {
   }
 
   return (
-    <WorkspacePage title="Réinitialiser le coffre"
-      actions={<Link to="/settings" className="workspace-link">Retour aux paramètres</Link>}>
+    <WorkspacePage title={translate("Réinitialiser le coffre")}
+      actions={<Link to="/settings" className="workspace-link">{translate("Retour aux paramètres")}</Link>}>
       {confirming ? (
         <form className="workspace-panel workspace-stack max-w-xl" onSubmit={reset}>
-          <h2>Confirmer la suppression</h2>
-          <p>Saisissez <strong>{CONFIRMATION}</strong> puis le mot de passe du coffre actuel.</p>
-          <Input label="Phrase de confirmation" value={confirmText} onChange={(event) => setConfirmText(event.target.value)}
+          <h2>{translate("Confirmer la suppression")}</h2>
+          <p>{translate("Saisissez") + " "}<strong>{confirmation}</strong>{" " + translate("puis le mot de passe du coffre actuel.")}</p>
+          <Input label={translate("Phrase de confirmation")} value={confirmText} onChange={(event) => setConfirmText(event.target.value)}
             autoComplete="off" autoCapitalize="characters" spellCheck={false} disabled={isResetting} required />
-          <Input label="Mot de passe maître" type="password" value={password} onChange={(event) => setPassword(event.target.value)}
+          <Input label={translate("Mot de passe maître")} type="password" value={password} onChange={(event) => setPassword(event.target.value)}
             autoComplete="current-password" disabled={isResetting} required />
           {error && <p className="workspace-error" role="alert">{error}</p>}
           <div className="workspace-actions">
@@ -55,18 +55,18 @@ export default function ResetVaultPage() {
               setPassword('')
               setError('')
               setConfirming(false)
-            }}>Retour</Button>
-            <Button variant="danger" icon={Trash2} type="submit" loading={isResetting} disabled={!ready}>Effacer définitivement</Button>
+            }}>{translate("Retour")}</Button>
+            <Button variant="danger" icon={Trash2} type="submit" loading={isResetting} disabled={!ready}>{translate("Effacer définitivement")}</Button>
           </div>
         </form>
       ) : (
         <section className="workspace-panel workspace-stack max-w-xl reset-introduction">
-          <h2>Effacer le contenu du coffre</h2>
-          <p className="workspace-danger">Le compte, les identifiants, les fichiers chiffrés, les clés et l’historique local seront supprimés.</p>
-          <p>Créez une sauvegarde avant de continuer si vous souhaitez conserver une copie.</p>
+          <h2>{translate("Effacer le contenu du coffre")}</h2>
+          <p className="workspace-danger">{translate("Le compte, les identifiants, les fichiers chiffrés, les clés et l’historique local seront supprimés.")}</p>
+          <p>{translate("Créez une sauvegarde avant de continuer si vous souhaitez conserver une copie.")}</p>
           <div className="workspace-actions">
-            <Link to="/backup" className="workspace-link">Ouvrir les sauvegardes</Link>
-            <Button variant="danger" onClick={() => setConfirming(true)}>Continuer vers la confirmation</Button>
+            <Link to="/backup" className="workspace-link">{translate("Ouvrir les sauvegardes")}</Link>
+            <Button variant="danger" onClick={() => setConfirming(true)}>{translate("Continuer vers la confirmation")}</Button>
           </div>
         </section>
       )}

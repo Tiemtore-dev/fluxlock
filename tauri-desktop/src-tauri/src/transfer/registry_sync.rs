@@ -16,6 +16,7 @@ const MAX_CONNECTIONS: usize = 4;
 
 #[derive(Clone)]
 pub(crate) struct RegistrySync {
+    pub group: Arc<Mutex<crate::sync_group::flow::Hub>>,
     pub trust_store: Arc<Mutex<TrustStore>>,
     pub session_token: Arc<Mutex<Option<String>>>,
     pub isolation: Arc<Mutex<bool>>,
@@ -181,7 +182,7 @@ impl RegistrySync {
         }
 
         self.check_access().await?;
-        let trust_data = {
+        let mut trust_data = {
             let store = self.trust_store.lock().await;
             store.verify_registry_sync(
                 &verifying_key_b64,
@@ -190,6 +191,13 @@ impl RegistrySync {
             )?;
             store.export_for_sync()?
         };
+        if let Some(runtime) = &self.content {
+            let lease = runtime.lease().await?;
+            let store = self.trust_store.lock().await;
+            let mut hub = self.group.lock().await;
+            let envelope = crate::sync_group::flow::outbound(&lease.db, &store, &mut hub, &verifying_key_b64).await?;
+            trust_data = crate::sync_group::flow::attach(&trust_data, envelope)?;
+        }
         // Exchange in opposite order so both sides can send registers larger than the TCP buffer.
         if server {
             write(
@@ -210,6 +218,17 @@ impl RegistrySync {
             .lock()
             .await
             .merge_authenticated_sync(&remote, &verifying_key_b64)?;
+        if let Some(runtime) = &self.content {
+            let envelope = crate::sync_group::flow::extract(&remote)?;
+            let lease = runtime.lease().await?;
+            let store = self.trust_store.lock().await;
+            if let Some(envelope) = envelope {
+                let mut hub = self.group.lock().await;
+                crate::sync_group::flow::ingest(&lease.db, &store, &mut hub, &verifying_key_b64, &envelope).await?;
+            } else if crate::sync_group::load(&lease.db, &store).await?.is_some() {
+                return Err("Cet appareil doit être mis à jour pour utiliser un groupe administré".into());
+            }
+        }
         if !server {
             self.check_access().await?;
             write(stream, &TransferMessage::TrustStoreSync { trust_data }).await?;
@@ -270,6 +289,7 @@ mod tests {
         let mut store = TrustStore::load(directory).unwrap();
         store.unlock(&SecureKey::new(vec![seed; 32])).unwrap();
         RegistrySync {
+            group: Default::default(),
             trust_store: Arc::new(Mutex::new(store)),
             session_token: Arc::new(Mutex::new(Some("test-session".into()))),
             isolation: Arc::new(Mutex::new(false)),

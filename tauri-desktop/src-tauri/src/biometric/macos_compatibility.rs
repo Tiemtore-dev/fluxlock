@@ -22,6 +22,8 @@ extern "C" {
         input_length: i32,
         account: *const u8,
         account_length: i32,
+        reason: *const u8,
+        reason_length: i32,
         output: *mut u8,
         capacity: i32,
     ) -> i32;
@@ -70,6 +72,7 @@ pub(super) fn store(user_id: i64, id: Uuid, key: &[u8]) -> Result<(), String> {
 pub(super) fn retrieve(
     user_id: i64,
     id: Uuid,
+    reason: &str,
 ) -> Result<Zeroizing<[u8; VAULT_KEY_LENGTH]>, String> {
     let account = account(user_id, id);
     let encoded = keyring::Entry::new(COMPATIBILITY_SERVICE, &account)
@@ -95,6 +98,8 @@ pub(super) fn retrieve(
             sealed.len() as i32,
             account.as_ptr(),
             account.len() as i32,
+            reason.as_ptr(),
+            reason.len() as i32,
             key.as_mut_ptr(),
             VAULT_KEY_LENGTH as i32,
         )
@@ -145,6 +150,8 @@ mod tests {
                     input.len() as i32,
                     account.as_ptr(),
                     account.len() as i32,
+                    b"Synthetic fixture".as_ptr(),
+                    b"Synthetic fixture".len() as i32,
                     output.as_mut_ptr(),
                     VAULT_KEY_LENGTH as i32,
                 )

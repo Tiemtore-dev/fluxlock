@@ -1,3 +1,4 @@
+import { translate } from "./language"
 import { captureVaultContext } from './vault-context'
 
 let timer: number | undefined
@@ -46,12 +47,12 @@ export function copyVaultText(text: string, delay: number, ensureView: () => voi
     const expected = await digest(text)
     ensureCurrent()
     ensureView()
-    if (started !== generation) throw new Error('Copie annulée : le coffre a été verrouillé.')
+    if (started !== generation) throw new Error(translate("Copie annulée : le coffre a été verrouillé."))
     await navigator.clipboard.writeText(text)
     try {
       ensureCurrent()
       ensureView()
-      if (started !== generation) throw new Error('Copie annulée : le coffre a été verrouillé.')
+      if (started !== generation) throw new Error(translate("Copie annulée : le coffre a été verrouillé."))
     } catch (error) {
       await eraseIfMatching(expected)
       throw error

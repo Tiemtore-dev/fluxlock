@@ -17,7 +17,12 @@ try {
   await cp(fileURLToPath(new URL('../dist', import.meta.url)), extension, { recursive: true })
   const manifest = JSON.parse(await readFile(`${extension}/manifest.json`, 'utf8'))
   manifest.host_permissions = ['https://login.example.test/*', 'https://landing.example.test/*']
+  for (const script of manifest.content_scripts || []) script.matches = manifest.host_permissions.filter(pattern => pattern.startsWith("https:"))
+  manifest.content_scripts = (manifest.content_scripts || []).filter(script => script.matches.length)
   await writeFile(`${extension}/manifest.json`, JSON.stringify(manifest))
+  // The user opening the toolbar now wakes the desktop. Keep this browser-only
+  // test isolated by substituting the transport, and fail on any vault request.
+  await writeFile(`${extension}/channel.js`, `export class Channel { async open() { globalThis.fixtureOpens = (globalThis.fixtureOpens || 0) + 1; this.welcome = { state: 'connected' }; } close() {} async request() { throw new Error('Unexpected native request in browser-only fixture') } }`)
   const source = await readFile(`${extension}/worker.js`, 'utf8')
   // Pass-through diagnostics only: browser sender and production responses are
   // unchanged; no password/username is copied into these diagnostics.
@@ -34,7 +39,7 @@ try {
     const path = new URL(route.request().url()).pathname
     if (path === '/redirect') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><script>location.replace("https://landing.example.test/landing")</script>' })
     const registration = path === '/register'
-    const html = ['/after', '/landing'].includes(path) ? '<h1>Réponse de test</h1>' : `<form method="post" action="${path === '/cross' ? '/redirect' : '/after'}"><label>Compte<input type="email" autocomplete="username" name="username" value="synthetic@example.test"></label><label>Mot de passe<input name="password" autocomplete="${registration ? 'new-password' : 'current-password'}" type="password"></label>${registration ? '<label>Confirmer<input autocomplete="new-password" type="password"></label>' : ''}<button>Connexion</button></form>`
+    const html = ['/after', '/landing'].includes(path) ? '<h1>Réponse de test</h1>' : `<form method="post" ${path === '/spa' ? 'onsubmit="event.preventDefault()"' : ''} action="${path === '/cross' ? '/redirect' : '/after'}"><label>Compte<input type="email" autocomplete="username" name="username" value="synthetic@example.test"></label><label>Mot de passe<input name="password" autocomplete="${registration ? 'new-password' : 'current-password'}" type="password"></label>${registration ? '<label>Confirmer<input autocomplete="new-password" type="password"></label>' : ''}<button>Connexion</button></form>`
     return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body>${html}</body></html>` })
   })
   const tabId = async () => worker.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id)
@@ -49,7 +54,7 @@ try {
   }
   await submitted()
   assert.equal((await pending()).length, 0)
-  assert.equal(await worker.evaluate(() => chrome.runtime.getManifest().content_scripts), undefined)
+  assert.ok((await worker.evaluate(() => chrome.runtime.getManifest().content_scripts)).some(script=>script.js.includes('observer.js')))
   checks.push('DEFAULT_NO_OBSERVATION_OR_CAPTURE')
   await page.goto(`${origin}/login`); await page.bringToFront()
   let popup = await toolbarPopup(context, worker, page)
@@ -57,18 +62,37 @@ try {
   assert.equal(enabled.ok, true, JSON.stringify(enabled)); assert.equal(enabled.watchEnabled, true)
   assert.equal((await worker.evaluate(() => chrome.scripting.getRegisteredContentScripts())).length, 1)
   checks.push('EXPLICIT_SITE_SETTING_REGISTERS_REAL_ISOLATED_OBSERVER')
+  await page.bringToFront(); await page.goto(`${origin}/spa`)
+  await page.waitForTimeout(120)
+  const beforeAutomatic = await worker.evaluate(() => globalThis.fixtureOpens || 0)
+  await page.locator('[name=password]').pressSequentially('SYNTHETIC_SPA_PROPOSAL')
+  await page.locator('button').click()
+  for (let i = 0; i < 40; i++) {
+    if ((await worker.evaluate(() => chrome.runtime.getContexts({ contextTypes: ['POPUP'] }))).length && (await pending()).length) break
+    await page.waitForTimeout(50)
+  }
+  assert.equal((await worker.evaluate(() => chrome.runtime.getContexts({ contextTypes: ['POPUP'] }))).length, 1)
+  assert.equal((await pending()).length, 1)
+  await page.waitForTimeout(150)
+  assert.equal(await worker.evaluate(() => globalThis.fixtureOpens || 0), beforeAutomatic, 'automatic save proposal must not wake native host')
+  popup = await toolbarPopup(context, worker, page)
+  assert.equal((await popup.call({ op: 'discard_pending' })).pendingSave, undefined)
+  checks.push('SPA_SUBMISSION_OPENS_TRUSTED_PROPOSAL_WITHOUT_NATIVE_WAKE')
   await submitted('/cross')
   for (let i = 0; i < 30 && !(await pending()).length; i++) await page.waitForTimeout(50)
   let records = await pending()
   assert.equal(records.length, 1, JSON.stringify(await worker.evaluate(() => ({ last: globalThis.lastWatch, url: location.href }))))
   assert.equal(records[0][1].target.origin, origin)
-  assert.equal(records[0][1].username, 'synthetic@example.test')
-  assert.equal(records[0][1].password, 'SYNTHETIC_TYPED_2379')
+  assert.equal(records[0][1].version, 1)
+  assert.ok(records[0][1].ciphertext)
+  assert.ok(!JSON.stringify(records).includes('synthetic@example.test'))
+  assert.ok(!JSON.stringify(records).includes('SYNTHETIC_TYPED_2379'))
   assert.equal(await worker.evaluate(() => globalThis.nativeCalls), 0)
   checks.push('TRUSTED_SUBMISSION_SURVIVES_CROSS_ORIGIN_NAVIGATION_WITH_ORIGINAL_ORIGIN_NO_NATIVE_CALL')
   popup = await toolbarPopup(context, worker, page)
   const status = await popup.call({ op: 'status' })
   assert.equal(status.pendingSave.origin, origin)
+  assert.equal(status.pendingSave.username, 'synthetic@example.test')
   assert.ok(!JSON.stringify(status).includes('SYNTHETIC_TYPED_2379'))
   await popup.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
   assert.equal(await popup.evaluate('!document.getElementById("pending-save").hidden && document.getElementById("pending-origin").textContent === "https://login.example.test"'), true)
@@ -107,7 +131,7 @@ try {
   const never = await popup.call({ op: 'never_pending', id: captured.pendingSave.id })
   // Required synthetic fixture grants cannot be removed through Chrome's API.
   // Preferences, registered scripts and captures must still be disabled first.
-  assert.equal(never.ok, false); assert.equal(never.error, 'You cannot remove required permissions.')
+  assert.equal(never.ok, true)
   assert.equal((await pending()).length, 0)
   assert.equal((await worker.evaluate(() => chrome.scripting.getRegisteredContentScripts())).length, 0)
   await submitted('/login', 'SYNTHETIC_DISABLED_2379')
@@ -121,12 +145,13 @@ try {
   assert.equal(generated.ok, true, JSON.stringify(generated)); assert.equal(generated.watchEnabled, false)
   assert.equal(generated.state, 'generated'); assert.equal((await pending()).length, 0)
   const values = await page.locator('[type=password]').evaluateAll((inputs) => inputs.map((el) => el.value))
-  assert.equal(values[0].length, 32); assert.equal(values[0], values[1]); assert.match(values[0], /[A-Z]/u); assert.match(values[0], /[a-z]/u); assert.match(values[0], /[0-9]/u); assert.match(values[0], /[-_]/u)
+  assert.equal(values[0].length, 32); assert.equal(values[0], values[1]); assert.match(values[0], /[A-Z]/u); assert.match(values[0], /[a-z]/u); assert.match(values[0], /[0-9]/u); assert.match(values[0], /[!@#$%^&*_\-+=]/u)
   await page.bringToFront()
   await Promise.all([page.waitForURL(`${origin}/after`), page.locator('button').click()])
   for (let i = 0; i < 30 && !(await pending()).length; i++) await page.waitForTimeout(50)
   records = await pending(); assert.equal(records.length, 1)
-  assert.equal(records[0][1].password, values[0])
+  assert.equal(records[0][1].version, 1)
+  assert.ok(!JSON.stringify(records).includes(values[0]))
   assert.equal(await worker.evaluate(() => globalThis.nativeCalls), 0)
   checks.push('GENERATED_PASSWORD_CONFIRMED_AT_SUBMISSION_WITHOUT_PERMANENT_HOST_WATCH')
   // Logical expiration is checked even if the browser delays an alarm.

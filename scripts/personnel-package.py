@@ -77,6 +77,13 @@ def prepare(args):
     # Tauri discovers src/bin/fluxlock.rs and bundles that Cargo binary.
     # An additional externalBin would be a second competing source for it.
     config = {'bundle': {'externalBin': []}}
+    if getattr(args, 'rclone', False):
+        spec = importlib.util.spec_from_file_location('rclone_bundle', ROOT / 'scripts/rclone-bundle.py')
+        rclone_bundle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rclone_bundle)
+        config['bundle']['externalBin'].append(rclone_bundle.prepare(
+            args.target, output, binary_target, getattr(args, 'rclone_archive', None)))
+        config['bundle']['resources'] = {str(ROOT / 'scripts/rclone-COPYING'): 'licenses/rclone-COPYING'}
     if args.test_build:
         config.update(productName='FluXlock Test', identifier='com.fluxlock.app.test')
         config['bundle']['createUpdaterArtifacts'] = False
@@ -140,6 +147,8 @@ def main():
     stage.add_argument('--target', required=True, choices=TARGETS)
     stage.add_argument('--output', type=Path, required=True)
     stage.add_argument('--test-build', action='store_true')
+    stage.add_argument('--rclone', action='store_true', help='Include the verified native storage transport')
+    stage.add_argument('--rclone-archive', type=Path, help='Use a local copy of the pinned official archive')
     check = commands.add_parser('verify')
     check.add_argument('--prepared', type=Path, required=True)
     check.add_argument('--cli', type=Path, required=True)

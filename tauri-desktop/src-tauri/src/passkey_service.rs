@@ -21,7 +21,7 @@ fn storage_error() -> String {
     error("OperationError", "Entrée Passkey altérée ou illisible")
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ceremony {
     pub mode: String,
     pub origin: String,
@@ -68,6 +68,15 @@ fn descriptors(value: Option<&Value>) -> Result<Vec<String>, String> {
 impl Ceremony {
     /// Origin metadata must have come from webAuthenticationProxy, then match the native target.
     pub fn parse(mode: &str, options_json: &str, origin: &str) -> Result<Self, String> {
+        Self::parse_context(mode, options_json, origin, false)
+    }
+
+    /// The browser extension supplies the verified top-level document origin.
+    pub fn parse_page(mode: &str, options_json: &str, origin: &str) -> Result<Self, String> {
+        Self::parse_context(mode, options_json, origin, true)
+    }
+
+    fn parse_context(mode: &str, options_json: &str, origin: &str, page: bool) -> Result<Self, String> {
         if options_json.len() > 16_384 {
             return Err(invalid());
         }
@@ -75,24 +84,50 @@ impl Ceremony {
         if !options.is_object() {
             return Err(invalid());
         }
-        let extension = &options["extensions"]["remoteDesktopClientOverride"];
-        if extension["origin"].as_str() != Some(origin)
-            || extension["sameOriginWithAncestors"].as_bool() != Some(true)
-        {
-            return Err(invalid());
+        let empty = serde_json::Map::new();
+        let extensions = match options.get("extensions") {
+            Some(value) => value.as_object().ok_or_else(invalid)?,
+            None if page => &empty,
+            _ => return Err(invalid()),
+        };
+        if page {
+            if extensions.contains_key("remoteDesktopClientOverride") {
+                return Err(invalid());
+            }
+        } else {
+            let extension = &options["extensions"]["remoteDesktopClientOverride"];
+            if extension["origin"].as_str() != Some(origin)
+                || extension["sameOriginWithAncestors"].as_bool() != Some(true)
+            {
+                return Err(invalid());
+            }
         }
         let challenge = text(&options, "challenge", 1366)?.to_owned();
-        let rp_id = if mode == "create" {
-            text(&options["rp"], "id", 253)?
+        let (container, field) = if mode == "create" {
+            (&options["rp"], "id")
         } else {
-            text(&options, "rpId", 253)?
-        }
-        .to_owned();
+            (&options, "rpId")
+        };
+        let rp_id = if page && container.get(field).is_none() {
+            url::Url::parse(origin).map_err(|_| invalid())?.domain().ok_or_else(invalid)?.to_owned()
+        } else {
+            text(container, field, 253)?.to_owned()
+        };
+        // URL's IDNA processing produces ASCII; require an exact host representation
+        // and let the shared WebAuthn validator check the public suffix boundary.
+        let rp_id = if page {
+            let url = url::Url::parse(&format!("https://{rp_id}/")).map_err(|_| invalid())?;
+            if url.username() != "" || url.password().is_some() || url.port().is_some()
+                || url.path() != "/" || url.query().is_some() || url.fragment().is_some()
+                || rp_id.contains(['/', ':', '@', '\\', '?', '#', '%']) {
+                return Err(invalid());
+            }
+            url.domain().ok_or_else(invalid)?.to_owned()
+        } else { rp_id };
         webauthn::validate_passkey_context(&rp_id, origin, &challenge).map_err(|_| invalid())?;
-        let extensions = options
-            .get("extensions")
-            .and_then(Value::as_object)
-            .ok_or_else(invalid)?;
+        if page && extensions.keys().any(|key| key != "credProps") {
+            return Err(error("NotSupportedError", "Extension WebAuthn non prise en charge"));
+        }
         if extensions.contains_key("appid")
             || extensions.contains_key("appidExclude")
             || extensions
@@ -348,6 +383,13 @@ pub struct Candidate {
     pub username: String,
     pub stamp: String,
 }
+pub async fn compatible_passkey(db: &Database, user: i64, request: &Ceremony) -> Result<bool, String> {
+    let ids: Vec<String> = sqlx::query_scalar("SELECT credential_id FROM passkeys WHERE user_id=? AND rp_id=? AND substr(private_key,1,11)='v3:passkey:' LIMIT 129")
+        .bind(user).bind(&request.rp_id).fetch_all(&db.pool).await.map_err(|_| storage_error())?;
+    if ids.len() > 128 { return Ok(false); }
+    Ok(ids.iter().any(|id| request.allow.is_empty() || request.allow.contains(id)))
+}
+
 pub async fn candidates(
     db: &Database,
     key: &SecureKey,
@@ -506,6 +548,18 @@ pub async fn authenticate(
     id: i64,
     expected_stamp: Option<&str>,
 ) -> Result<Value, String> {
+    authenticate_for_client(db, key, user, request, id, expected_stamp, None).await
+}
+
+pub async fn authenticate_for_client(
+    db: &Database,
+    key: &SecureKey,
+    user: i64,
+    request: &Ceremony,
+    id: i64,
+    expected_stamp: Option<&str>,
+    client_data_hash: Option<&[u8; 32]>,
+) -> Result<Value, String> {
     writable().await?;
     if request.mode != "get" {
         return Err(invalid());
@@ -526,7 +580,7 @@ pub async fn authenticate(
     if !contents.material.counter_supported && old_count != 0 {
         return Err(storage_error());
     }
-    let assertion = webauthn::authenticate_passkey_with_counter_policy(
+    let assertion = webauthn::authenticate_passkey_for_client(
         &row.rp_id,
         &row.credential_id,
         &contents.material.seed_b64url,
@@ -546,6 +600,7 @@ pub async fn authenticate(
         } else {
             webauthn::SignatureCounterPolicy::Unsupported
         },
+        client_data_hash,
     )
     .map_err(|_| storage_error())?;
     let next = PasskeyEntry {
@@ -714,6 +769,20 @@ mod tests {
             assert!(Ceremony::parse("create", &input.to_string(), "https://example.test").is_err());
         }
     }
+    #[test]
+    fn page_ceremony_checks_idna_rp_and_never_accepts_remote_override() {
+        let mut request = serde_json::json!({"challenge":"AAAAAAAAAAAAAAAAAAAAAA","rpId":"bücher.de","userVerification":"required"});
+        let origin = "https://xn--bcher-kva.de";
+        assert_eq!(Ceremony::parse_page("get", &request.to_string(), origin).unwrap().rp_id, "xn--bcher-kva.de");
+        assert!(Ceremony::parse_page("get", &request.to_string(), "https://xn--bcher-kva.de.evil.test").is_err());
+        request["rpId"] = serde_json::json!("de");
+        assert!(Ceremony::parse_page("get", &request.to_string(), origin).is_err());
+        request.as_object_mut().unwrap().remove("rpId");
+        assert_eq!(Ceremony::parse_page("get", &request.to_string(), origin).unwrap().rp_id, "xn--bcher-kva.de");
+        request["extensions"] = serde_json::json!({"remoteDesktopClientOverride":{"origin":origin,"sameOriginWithAncestors":true}});
+        assert!(Ceremony::parse_page("get", &request.to_string(), origin).is_err());
+    }
+
     #[tokio::test]
     async fn registration_stages_without_writing_and_opaque_handle_survives_both_algorithms() {
         let (_dir, db, key) = database().await;

@@ -85,7 +85,8 @@ try {
             case 'get_totp_authenticators': return [{ id: 6, source: 'standalone', issuer: 'Messagerie de test', account: 'alice@example.test', code: '123456', period: 30, valid_until_unix: Math.floor(Date.now() / 1000) + 30, digits: 6, algorithm: 'SHA1' }]
             case 'autofill_settings': return { enabled: true, listening: true, native_host_installed: true, extension_id: 'a'.repeat(32), profiles: [{ public: 'b'.repeat(64), name: 'Brave' }] }
             case 'ssh_agent_status': return { running: false, keys: [], requests: [], forwarding: false }
-            case 'content_sync_status': return { space: 'groupe-synthetique', peers: [], versions: 0, pending: 0, receiving: 0, conflicts: 0 }
+            case 'group_status': return { group:'11111111-1111-4111-8111-111111111111',governed:false,own_key:'self',role:'legacy',creator:null,can_create:false,members:[],incoming:[],join:null,migration:null,notice:null }
+        case 'content_sync_status': return { space: 'groupe-synthetique', peers: [], versions: 0, pending: 0, receiving: 0, conflicts: 0 }
             case 'get_passwords': return [{
               id: 7, title: 'Messagerie de test', username: 'alice@example.org', password: 'synthetic-ciphertext', category: 'Travail', created_at: date,
             }]
@@ -351,11 +352,19 @@ try {
     assert.ok(await page.getByRole('button', { name: 'Modifier Messagerie de test' }).evaluate((button) => button === document.activeElement))
 
     await page.getByRole('button', { name: 'Exporter un CSV', exact: true }).click()
-    await page.getByRole('dialog', { name: 'Exporter les mots de passe', exact: true }).waitFor()
+    const exportDialog = page.getByRole('dialog', { name: 'Exporter les mots de passe', exact: true })
+    await exportDialog.waitFor()
+    await exportDialog.getByLabel('Mot de passe maître').fill('mot de passe test')
+    const plainExport = exportDialog.getByRole('button', { name: /^Exporter \d/ })
+    assert.ok(await plainExport.isDisabled())
+    await exportDialog.getByRole('checkbox', { name: /Je confirme/ }).check()
+    assert.ok(await plainExport.isEnabled())
+    await exportDialog.getByRole('checkbox', { name: /Je confirme/ }).uncheck()
+    await exportDialog.getByLabel('Mot de passe maître').fill('')
     await captureSurface('csv-export')
     await page.keyboard.press('Escape')
-    await page.getByRole('button', { name: 'Importer un CSV', exact: true }).click()
-    await page.getByRole('dialog', { name: 'Importer des mots de passe', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Importer des données', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Importer des données du coffre', exact: true }).waitFor()
     await captureSurface('csv-import')
     await page.keyboard.press('Escape')
     await navigate('/keys')
@@ -398,6 +407,7 @@ try {
     await page.getByRole('button', { name: 'Actualiser', exact: true }).click()
 
     await navigate('/backup')
+    await page.getByRole('button', { name: 'Créer une sauvegarde', exact: true }).click()
     const backupPassword = page.getByLabel('Mot de passe maître', { exact: true })
     await backupPassword.fill('mot de passe sauvegarde synthétique')
     await page.getByRole('button', { name: 'Créer la sauvegarde', exact: true }).click()
@@ -406,6 +416,7 @@ try {
     await page.evaluate(() => window.__finishBackup())
     await page.getByText('Erreur : Error: Échec de sauvegarde synthétique', { exact: true }).waitFor()
     assert.equal(await backupPassword.inputValue(), '')
+    await page.getByRole('dialog', { name: 'Créer une sauvegarde locale' }).getByRole('button', { name: 'Annuler', exact: true }).click()
     if (width === 1280 && colorScheme === 'dark') {
       await page.evaluate(() => {
         window.AndroidStorage = { saveText: () => 'ok:fixture', saveFile: () => 'ok:fixture' }
@@ -433,6 +444,10 @@ try {
     }
     await page.getByRole('button', { name: 'Restaurer archive.svbackup' }).click()
     const restore = page.getByRole('dialog', { name: 'Restaurer une sauvegarde' })
+    assert.equal(await restore.getByLabel('Mode de restauration').inputValue(), 'new_vault')
+    await restore.getByLabel('Mode de restauration').selectOption('merge')
+    await restore.getByRole('button', { name: 'Fusionner', exact: true }).waitFor()
+    await restore.getByLabel('Mode de restauration').selectOption('replace')
     await restore.getByLabel('Mot de passe de la sauvegarde').fill('mot de passe archive')
     assert.ok(await restore.getByRole('button', { name: 'Restaurer et remplacer' }).isDisabled())
     await restore.getByLabel('Mot de passe du coffre actuel').fill('mot de passe actuel')
@@ -498,7 +513,7 @@ try {
     await page.getByRole('button', { name: 'Rejoindre l’appairage' }).click()
     await page.getByRole('button', { name: 'Retirer', exact: true }).waitFor()
 
-    await page.getByText('Découverte et pairs de confiance', { exact: true }).click()
+    await page.getByText('Découverte locale', { exact: true }).click()
     await captureSurface('transfer-discovery')
     await navigate('/settings')
     if (colorScheme === 'dark') {

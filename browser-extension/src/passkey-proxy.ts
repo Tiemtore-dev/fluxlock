@@ -10,11 +10,16 @@ export class PasskeyProxy {
   constructor() {
     const api = chrome.webAuthenticationProxy
     if (!api) return
+    // A restarted worker has no document or trusted request state. Release
+    // its own stale attachment before allowing a new explicit ceremony.
+    this.lifecycle = api.detach().catch(() => {})
     api.onCreateRequest.addListener((r: Omit<ProxyRequest, 'mode'>) => this.receive({ ...r, mode: 'create' }))
     api.onGetRequest.addListener((r: Omit<ProxyRequest, 'mode'>) => this.receive({ ...r, mode: 'get' }))
     api.onRequestCanceled.addListener((requestId: number) => {
       if (this.pending?.requestId !== requestId) return
-      this.pending = undefined; this.onCanceled()
+      this.pending = undefined
+      void this.stop().catch(() => {})
+      this.onCanceled()
     })
     // Fresh verification is available in the local native prompt when explicitly armed.
     api.onIsUvpaaRequest.addListener((r: { requestId: number }) => {
@@ -31,7 +36,9 @@ export class PasskeyProxy {
       this.pending = request
       this.onRequest(request)
     } catch (e) {
-      void this.reject(request, e instanceof Error ? e.message : 'NotAllowedError')
+      void this.reject(request, e instanceof Error ? e.message : 'NotAllowedError').then(async () => {
+        if (!this.pending) { await this.stop().catch(() => {}); this.onCanceled() }
+      })
     }
   }
   private async reject(request: ProxyRequest, name = 'NotAllowedError') {
@@ -55,7 +62,7 @@ export class PasskeyProxy {
     const operation = this.lifecycle.then(async () => {
       this.origin = undefined
       if (request) await this.reject(request)
-      if (this.attached) { this.attached = false; await chrome.webAuthenticationProxy.detach() }
+      if (this.attached) { await chrome.webAuthenticationProxy.detach(); this.attached = false }
     })
     this.lifecycle = operation.catch(() => {})
     return operation

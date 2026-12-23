@@ -1,3 +1,4 @@
+import { translate } from "../lib/language"
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Trash2, CreditCard, Eye, EyeOff, Copy } from 'lucide-react'
@@ -49,9 +50,9 @@ export default function CardsPage() {
       queryClient.invalidateQueries({ queryKey: ['payment-cards'] })
       setShowModal(false)
       setTitle(''); setCardholderName(''); setCardNumber(''); setExpMonth(''); setExpYear(''); setCvv(''); setNotes('')
-      toast('Carte bancaire enregistrée (contrôle Luhn validé)', 'success')
+      toast(translate("Carte bancaire enregistrée (contrôle Luhn validé)"), 'success')
     },
-    onError: (err) => toast('Erreur : ' + String(err), 'error'),
+    onError: (err) => toast(translate("Erreur : ") + String(err), 'error'),
   })
 
   const deleteMut = useMutation({
@@ -59,16 +60,16 @@ export default function CardsPage() {
     onSuccess: (_result, id) => {
       reveals.hide(id)
       queryClient.invalidateQueries({ queryKey: ['payment-cards'] })
-      toast('Carte bancaire supprimée', 'success')
+      toast(translate("Carte bancaire supprimée"), 'success')
     },
-    onError: (err) => toast('Erreur : ' + String(err), 'error'),
+    onError: (err) => toast(translate("Erreur : ") + String(err), 'error'),
   })
 
   const toggleRevealCard = async (card: PaymentCard) => {
     try {
       await reveals.toggle(card.id, () => paymentCards.decryptSecret(card.id))
     } catch {
-      toast('Impossible de révéler la carte.', 'error')
+      toast(translate("Impossible de révéler la carte."), 'error')
     }
   }
 
@@ -76,9 +77,9 @@ export default function CardsPage() {
     try {
       const cached = reveals.get(card.id) ?? (await paymentCards.decryptSecret(card.id))
       await copy(cached.card_number)
-      toast('Numéro de carte copié. Effacement automatique tenté dans 30 s.', 'success')
+      toast(translate("Numéro de carte copié. Effacement automatique tenté dans 30 s."), 'success')
     } catch {
-      toast('La copie a échoué.', 'error')
+      toast(translate("La copie a échoué."), 'error')
     }
   }
 
@@ -94,28 +95,25 @@ export default function CardsPage() {
 
   return (
     <WorkspacePage
-      title="Cartes bancaires"
-      description={isError ? 'Lecture des cartes indisponible.' : `${cards.length} carte${cards.length === 1 ? '' : 's'} protégée${cards.length === 1 ? '' : 's'}`}
+      title={translate("Cartes bancaires")}
+      description={isError ? translate("Lecture des cartes indisponible.") : translate("{0} carte{1} protégée{2}", cards.length, cards.length === 1 ? '' : 's', cards.length === 1 ? '' : 's')}
       actions={
-        <Button icon={Plus} onClick={() => setShowModal(true)}>
-          Nouvelle carte
-        </Button>
+        <Button icon={Plus} onClick={() => setShowModal(true)}>{translate("Nouvelle carte")}</Button>
       }
     >
       <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="cards-list">
-        <h2 id="cards-list">Cartes enregistrées</h2>
-        <SearchBar value={search} onChange={setSearch} placeholder="Rechercher par titre, titulaire, réseau ou 4 derniers chiffres…" />
+        <h2 id="cards-list">{translate("Cartes enregistrées")}</h2>
+        <SearchBar value={search} onChange={setSearch} placeholder={translate("Rechercher par titre, titulaire, réseau ou 4 derniers chiffres…")} />
         {isError ? (
           <div role="alert" className="workspace-stack">
-            <p>Impossible de lire les cartes du coffre.</p>
-            <Button variant="secondary" onClick={() => void refetch()}>Réessayer</Button>
+            <p>{translate("Impossible de lire les cartes du coffre.")}</p>
+            <Button variant="secondary" onClick={() => void refetch()}>{translate("Réessayer")}</Button>
           </div>
         ) : isLoading ? (
           <p role="status" className="workspace-label">
-            <Spinner size={18} /> Chargement…
-          </p>
+            <Spinner size={18} />{" " + translate("Chargement…")}</p>
         ) : filtered.length === 0 ? (
-          <p className="workspace-empty">Aucune carte bancaire enregistrée.</p>
+          <p className="workspace-empty">{translate("Aucune carte bancaire enregistrée.")}</p>
         ) : (
           <ul className="workspace-list">
             {filtered.map((card) => {
@@ -139,18 +137,16 @@ export default function CardsPage() {
                       icon={open ? EyeOff : Eye}
                       onClick={() => void toggleRevealCard(card)}
                     >
-                      {open ? 'Masquer' : 'Révéler'}
+                      {open ? translate("Masquer") : translate("Révéler")}
                     </Button>
-                    <Button variant="secondary" size="sm" icon={Copy} onClick={() => void copyCardNumber(card)}>
-                      Copier le numéro
-                    </Button>
+                    <Button variant="secondary" size="sm" icon={Copy} onClick={() => void copyCardNumber(card)}>{translate("Copier le numéro") + " "}</Button>
                     <Button
                       variant="ghost"
                       size="sm"
                       icon={Trash2}
-                      aria-label={`Supprimer ${card.title}`}
+                      aria-label={translate("Supprimer {0}", card.title)}
                       onClick={() => {
-                        if (confirm(`Supprimer « ${card.title} » ?`)) deleteMut.mutate(card.id)
+                        if (confirm(translate("Supprimer « {0} » ?", card.title))) deleteMut.mutate(card.id)
                       }}
                     />
                   </div>
@@ -161,7 +157,7 @@ export default function CardsPage() {
         )}
       </section>
 
-      <Modal open={showModal} onClose={() => { if (!createMut.isPending) closeEditor() }} title="Nouvelle carte bancaire">
+      <Modal open={showModal} onClose={() => { if (!createMut.isPending) closeEditor() }} title={translate("Nouvelle carte bancaire")}>
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -169,22 +165,18 @@ export default function CardsPage() {
           }}
           className="flex flex-col gap-4"
         >
-          <Input label="Libellé de la carte" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Ex: Visa Premier Pro" required />
-          <Input label="Titulaire de la carte" value={cardholderName} onChange={(e) => setCardholderName(e.target.value)} placeholder="JEAN DUPONT" required />
-          <Input label="Numéro de carte" value={cardNumber} onChange={(e) => setCardNumber(e.target.value)} placeholder="4532 0151 1283 0366" required />
+          <Input label={translate("Libellé de la carte")} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={translate("Ex: Visa Premier Pro")} required />
+          <Input label={translate("Titulaire de la carte")} value={cardholderName} onChange={(e) => setCardholderName(e.target.value)} placeholder={translate("JEAN DUPONT")} required />
+          <Input label={translate("Numéro de carte")} value={cardNumber} onChange={(e) => setCardNumber(e.target.value)} placeholder="4532 0151 1283 0366" required />
           <div className="card-expiry-fields">
-            <Input label="Mois (MM)" value={expMonth} onChange={(e) => setExpMonth(e.target.value)} placeholder="08" required />
-            <Input label="Année (AAAA)" value={expYear} onChange={(e) => setExpYear(e.target.value)} placeholder="2029" required />
-            <Input label="Cryptogramme (CVV / CVC)" type="password" value={cvv} onChange={(e) => setCvv(e.target.value)} placeholder="123" required />
+            <Input label={translate("Mois (MM)")} value={expMonth} onChange={(e) => setExpMonth(e.target.value)} placeholder="08" required />
+            <Input label={translate("Année (AAAA)")} value={expYear} onChange={(e) => setExpYear(e.target.value)} placeholder="2029" required />
+            <Input label={translate("Cryptogramme (CVV / CVC)")} type="password" value={cvv} onChange={(e) => setCvv(e.target.value)} placeholder="123" required />
           </div>
-          <Input label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Plafond, banque…" />
+          <Input label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={translate("Plafond, banque…")} />
           <div className="flex gap-3 pt-2">
-            <Button type="submit" fullWidth icon={CreditCard} loading={createMut.isPending}>
-              Chiffrer et enregistrer
-            </Button>
-            <Button type="button" variant="secondary" fullWidth disabled={createMut.isPending} onClick={closeEditor}>
-              Annuler
-            </Button>
+            <Button type="submit" fullWidth icon={CreditCard} loading={createMut.isPending}>{translate("Chiffrer et enregistrer")}</Button>
+            <Button type="button" variant="secondary" fullWidth disabled={createMut.isPending} onClick={closeEditor}>{translate("Annuler")}</Button>
           </div>
         </form>
       </Modal>

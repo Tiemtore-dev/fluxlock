@@ -333,3 +333,34 @@ async fn current_schema_never_recreates_a_missing_password_format_as_legacy() {
         .password
         .starts_with("v3:field:"));
 }
+
+
+#[tokio::test]
+async fn replacement_preserves_encrypted_previous_value_and_rolls_back_atomically() {
+    let (_dir,db,key)=fixture().await;
+    let id=insert(&db,&key,1,&request()).await.unwrap();
+    let root=migrate(&db,&key,1).await.unwrap();
+    let row=db.get_password(id,1).await.unwrap().unwrap();
+    let mut tx=db.pool.begin().await.unwrap();
+    replace_password_in(&mut tx,&row,&root,"SYNTHETIC_NEW",&key).await.unwrap();
+    tx.commit().await.unwrap();
+    let next=db.get_password(id,1).await.unwrap().unwrap();
+    assert_eq!(decrypt(&next,&root,"password",&next.password,&key).unwrap(),"SYNTHETIC_NEW");
+    let (history_id,object,cipher):(String,String,String)=sqlx::query_as("SELECT id,password_crypto_id,payload FROM password_history").fetch_one(&db.pool).await.unwrap();
+    assert!(!cipher.contains("synthetic secret"));
+    let field = format!("password_{}", object.replace('-', ""));
+    let history = Binding { vault: &root, object: &history_id, user: 1, table: "password_history" };
+    assert_eq!(history.decrypt(&cipher, &field, &key).unwrap().as_str(), "synthetic secret");
+    let other_id = uuid::Uuid::new_v4().to_string();
+    let wrong = Binding { object: &other_id, ..history };
+    assert!(wrong.decrypt(&cipher, &field, &key).is_err());
+    let wrong_field = format!("password_{}", other_id.replace('-', ""));
+    assert!(history.decrypt(&cipher, &wrong_field, &key).is_err());
+    sqlx::query("CREATE TRIGGER reject_replace BEFORE UPDATE ON passwords BEGIN SELECT RAISE(ABORT,'synthetic failure'); END").execute(&db.pool).await.unwrap();
+    let mut tx=db.pool.begin().await.unwrap();
+    assert!(replace_password_in(&mut tx,&next,&root,"REJECTED",&key).await.is_err());
+    tx.rollback().await.unwrap();
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM password_history").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(count,1);
+    assert_eq!(db.get_password(id,1).await.unwrap().unwrap().password,next.password);
+}

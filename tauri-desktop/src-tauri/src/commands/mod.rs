@@ -14,6 +14,9 @@ pub mod security;
 pub mod biometric_cmds;
 pub mod backup;
 pub mod csv_io;
+mod import_json;
+mod import_archive;
+mod import_formats;
 pub mod system;
 
 // Re-export all command functions for generate_handler![]

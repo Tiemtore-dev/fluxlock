@@ -32,13 +32,18 @@ const MAX_CSV_SIZE: usize = 10 * 1024 * 1024;
 // ════════════════════════════ Types ════════════════════════════
 
 #[derive(Debug, Clone, PartialEq)]
-enum CsvFormat {
+pub(super) enum CsvFormat {
     Chromium,
     Firefox,
     Bitwarden,
     LastPass,
     OnePassword,
     FluXlock,
+    KeePass,
+    KeePassXC,
+    Dashlane,
+    ProtonPass,
+    Safari,
     Generic,
 }
 
@@ -76,6 +81,7 @@ pub struct ParsedCsvEntry {
     pub username: Option<String>,
     /// Fixed mask for the preview. The import response contains no password.
     pub password_preview: String,
+    pub is_note: bool,
     pub url: Option<String>,
     pub notes: Option<String>,
     pub category: Option<String>,
@@ -112,12 +118,18 @@ pub struct ImportCsvResponse {
     pub overwritten_count: usize,
     /// Errors for individual entries
     pub errors: Vec<String>,
+    pub incompatibilities: Vec<String>,
+    pub available_files: usize,
+    pub imported_files: usize,
+    pub duplicate_files: usize,
     pub message: String,
 }
 
 /// Request for export
 #[derive(Deserialize)]
 pub struct ExportCsvRequest {
+    #[serde(default)]
+    pub confirm_plaintext: bool,
     /// Master password for re-authentication. None if using biometric.
     pub master_password: Option<String>,
 }
@@ -198,12 +210,17 @@ fn detect_csv_format(headers: &csv::StringRecord, hint: Option<&str>) -> CsvForm
     // If a hint is provided and valid, use it
     if let Some(fmt) = hint {
         match fmt.to_lowercase().as_str() {
-            "brave" | "chrome" | "chromium" => return CsvFormat::Chromium,
+            "brave" | "chrome" | "chromium" | "edge" | "opera" | "vivaldi" => return CsvFormat::Chromium,
             "firefox" => return CsvFormat::Firefox,
             "bitwarden" => return CsvFormat::Bitwarden,
             "lastpass" => return CsvFormat::LastPass,
             "1password" | "onepassword" => return CsvFormat::OnePassword,
             "fluxlock" => return CsvFormat::FluXlock,
+            "keepass" => return CsvFormat::KeePass,
+            "keepassxc" => return CsvFormat::KeePassXC,
+            "dashlane" => return CsvFormat::Dashlane,
+            "protonpass" => return CsvFormat::ProtonPass,
+            "safari" => return CsvFormat::Safari,
             _ => {} // "auto" or unknown → fall through to detection
         }
     }
@@ -223,6 +240,12 @@ fn detect_csv_format(headers: &csv::StringRecord, hint: Option<&str>) -> CsvForm
         return CsvFormat::LastPass;
     }
 
+    let has = |name: &str| h.iter().any(|item| item == name);
+    if has("group") && has("title") && has("password") { return CsvFormat::KeePassXC; }
+    if has("account") && has("login name") && has("password") { return CsvFormat::KeePass; }
+    if has("vault") && has("type") && has("password") { return CsvFormat::ProtonPass; }
+    if has("username2") && has("password") { return CsvFormat::Dashlane; }
+    if (has("otpsecret") || has("otpauth")) && has("title") { return CsvFormat::Safari; }
     // FluXlock: has "title" and "category"
     if h.iter().any(|c| c == "title") && h.iter().any(|c| c == "category") {
         return CsvFormat::FluXlock;
@@ -262,21 +285,11 @@ fn format_name(f: &CsvFormat) -> String {
         CsvFormat::LastPass => "LastPass".to_string(),
         CsvFormat::OnePassword => "1Password".to_string(),
         CsvFormat::FluXlock => "FluXlock".to_string(),
+        CsvFormat::KeePass | CsvFormat::KeePassXC => "KeePass / KeePassXC".into(),
+        CsvFormat::Dashlane => "Dashlane".into(),
+        CsvFormat::ProtonPass => "Proton Pass".into(),
+        CsvFormat::Safari => "Safari / Apple Passwords".into(),
         CsvFormat::Generic => "Générique".to_string(),
-    }
-}
-
-/// Truncate a string to max length without panicking on non-UTF8 boundaries
-fn safe_truncate(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
-        s.to_string()
-    } else {
-        // Find the nearest char boundary before max_len
-        let mut end = max_len;
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        s[..end].to_string()
     }
 }
 
@@ -305,86 +318,14 @@ fn map_record_to_fields(
             .map(str::to_owned)
     };
 
-    let (title, username, password, url, notes, category) = match format {
-        CsvFormat::Chromium => (
-            get("name").unwrap_or_default(),
-            get("username"),
-            get("password").unwrap_or_default(),
-            get("url"),
-            get("note").or_else(|| get("notes")),
-            None,
-        ),
-        CsvFormat::Firefox => {
-            let url = get("url");
-            let title = match (url.as_deref(), get("httprealm")) {
-                (Some(url), Some(realm)) => format!("{} ({realm})", title_from_url(url)),
-                _ => String::new(),
-            };
-            (
-                title,
-                get("username"),
-                get("password").unwrap_or_default(),
-                url,
-                None,
-                None,
-            )
-        }
-        CsvFormat::Bitwarden => (
-            get("name").unwrap_or_default(),
-            get("login_username"),
-            get("login_password").unwrap_or_default(),
-            get("login_uri"),
-            get("notes"),
-            get("folder"),
-        ),
-        CsvFormat::LastPass => (
-            get("name").unwrap_or_default(),
-            get("username"),
-            get("password").unwrap_or_default(),
-            get("url"),
-            get("extra"),
-            get("grouping"),
-        ),
-        CsvFormat::OnePassword => (
-            get("title").unwrap_or_default(),
-            get("username"),
-            get("password").unwrap_or_default(),
-            get("website").or_else(|| get("url")),
-            get("notes").or_else(|| get("notesplain")),
-            get("category")
-                .or_else(|| get("tags"))
-                .or_else(|| get("type")),
-        ),
-        CsvFormat::FluXlock => (
-            get("title").unwrap_or_default(),
-            get("username"),
-            get("password").unwrap_or_default(),
-            get("url"),
-            get("notes"),
-            get("category"),
-        ),
-        CsvFormat::Generic => {
-            // Best-effort mapping: try common names
-            let title = get("title")
-                .or_else(|| get("name"))
-                .or_else(|| get("service"))
-                .or_else(|| get("site"))
-                .unwrap_or_default();
-            let username = get("username")
-                .or_else(|| get("login"))
-                .or_else(|| get("email"))
-                .or_else(|| get("user"));
-            let password = get("password").or_else(|| get("pass")).unwrap_or_default();
-            let url = get("url").or_else(|| get("uri")).or_else(|| get("website"));
-            let notes = get("notes")
-                .or_else(|| get("note"))
-                .or_else(|| get("comment"));
-            let category = get("category")
-                .or_else(|| get("folder"))
-                .or_else(|| get("group"));
-            (title, username, password, url, notes, category)
-        }
-    };
+    let (title, username, password, url, notes, mut category) =
+        super::import_formats::map(format, &get);
+    // A long provider folder path is represented without loss in the new
+    // folder model. The historical category field retains its old size limit.
+    if category.as_ref().is_some_and(|value| value.len() > MAX_CATEGORY)
+        && category == super::import_formats::folder(format, &get) {
+        category = None;
+    }
 
     let url = url
         .map(|value| value.trim().to_owned())
@@ -396,8 +337,13 @@ fn map_record_to_fields(
             .map(title_from_url)
             .unwrap_or_else(|| "Identifiant sans titre".into())
     };
-    if password.is_empty() {
-        return Err("Mot de passe vide".into());
+    if password.is_empty() && !is_note_record(record, header_map, format) {
+        return Err("Mot de passe vide ou type non importable".into());
+    }
+    if let Some(kind) = get("type") {
+        if matches!(format, CsvFormat::Bitwarden | CsvFormat::ProtonPass) && !matches!(kind.to_ascii_lowercase().as_str(), "login" | "note" | "secure note" | "securenote") {
+            return Err("Type de fiche incompatible avec cet import".into());
+        }
     }
     if password.len() > MAX_PASSWORD {
         return Err(format!(
@@ -405,22 +351,39 @@ fn map_record_to_fields(
         ));
     }
 
-    // Enforce max lengths (VULN-020)
+    // Never silently truncate imported credentials or metadata.
+    for (name, value, limit) in [
+        ("titre", Some(title.as_str()), MAX_TITLE),
+        ("identifiant", username.as_deref(), MAX_USERNAME),
+        ("URL", url.as_deref(), MAX_URL),
+        ("notes", notes.as_deref(), MAX_NOTES),
+        ("catégorie", category.as_deref(), MAX_CATEGORY),
+    ] {
+        if value.is_some_and(|v| v.len() > limit) { return Err(format!("Champ {name} trop long ({limit} octets)")); }
+    }
     Ok((
-        safe_truncate(&title, MAX_TITLE),
-        username.map(|u| safe_truncate(&u, MAX_USERNAME)),
+        title,
+        username,
         password,
-        url.map(|u| safe_truncate(&u, MAX_URL)),
-        notes.map(|n| safe_truncate(&n, MAX_NOTES)),
-        category.map(|c| safe_truncate(&c, MAX_CATEGORY)),
+        url,
+        notes,
+        category,
     ))
 }
 
-fn title_from_url(value: &str) -> String {
+pub(super) fn title_from_url(value: &str) -> String {
     tauri::Url::parse(value)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_else(|| value.to_owned())
+}
+
+fn is_note_record(record: &csv::StringRecord, headers: &HashMap<String, usize>, format: &CsvFormat) -> bool {
+    let value = |name: &str| headers.get(name).and_then(|&index| record.get(index));
+    if matches!(format, CsvFormat::Bitwarden | CsvFormat::ProtonPass) {
+        return value("type").is_some_and(|kind| matches!(kind.to_ascii_lowercase().as_str(), "note" | "secure note" | "securenote"));
+    }
+    *format == CsvFormat::Dashlane && !headers.contains_key("password") && (headers.contains_key("note") || headers.contains_key("notes"))
 }
 
 /// Build a header name → column index map (case-insensitive)
@@ -520,6 +483,10 @@ pub(crate) async fn import_passwords_csv_service(
 
     let database = state.db.lock().await;
     let db = database.as_ref().ok_or("Base de données non initialisée")?;
+    if csv_content.trim_start_matches('\u{feff}').trim_start().starts_with('{') {
+        let converted = super::import_json::convert(&csv_content)?;
+        return process_converted(db, user_id, &key, converted, operation, None).await;
+    }
     process_csv(
         db,
         user_id,
@@ -531,6 +498,101 @@ pub(crate) async fn import_passwords_csv_service(
     .await
 }
 
+async fn process_converted(db: &crate::database::Database, user_id: i64,
+    key: &crate::secure_key::SecureKey, converted: super::import_json::Converted,
+    operation: CsvOperation<'_>, files_dir: Option<&std::path::Path>) -> Result<ImportCsvResponse,String> {
+        let import = matches!(operation, CsvOperation::Import(_));
+        let mut owners = HashMap::new();
+        let mut result = process_csv_with_owners(db, user_id, key, &converted.csv, Some("bitwarden"), operation, &mut owners).await?;
+        if import {
+            // Structured exports also contain folders with no entries.
+            let mut folder_cache = {
+                let mut conn = db.pool.acquire().await.map_err(|_| "Coffre indisponible")?;
+                crate::folder_store::load(&mut conn, key, user_id).await?
+            };
+            for parts in converted.folders.iter() {
+                let checkpoint = folder_cache.len();
+                let parts = parts.iter().map(String::as_str).collect::<Vec<_>>();
+                let result_folder = async {
+                    let mut tx = db.pool.begin().await.map_err(|_| "Coffre indisponible")?;
+                    crate::folder_store::ensure_path_cached(&mut tx, key, user_id, &parts, &mut folder_cache).await?;
+                    tx.commit().await.map_err(|_| "Coffre indisponible")?;
+                    Ok::<_, String>(())
+                }.await;
+                if let Err(error) = result_folder {
+                    folder_cache.truncate(checkpoint);
+                    result.incompatibilities.push(format!("Dossier source : {error}"));
+                }
+            }
+        }
+        result.detected_format = converted.label.into();
+        result.incompatibilities.extend(converted.warnings);
+    result.available_files = converted.files.len();
+    if import && !converted.files.is_empty() {
+        let files_dir = files_dir.ok_or("Répertoire de fichiers indisponible")?;
+        super::import_archive::import_files(db, key, user_id, files_dir, converted.files, &owners, &mut result).await?;
+    }
+    if result.error_count > 0 { result.success = false; }
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+pub struct ImportArchiveRequest {
+    pub master_password: Option<String>,
+    pub archive_base64: String,
+    pub source_password: Option<String>,
+    pub keyfile_base64: Option<String>,
+    pub mode: String,
+    pub entry_actions: Option<Vec<EntryAction>>,
+}
+
+#[tauri::command]
+pub async fn import_vault_archive(request: ImportArchiveRequest, state: State<'_, AppState>,
+    context: crate::vault::VaultContext) -> Result<ImportCsvResponse,String> {
+    import_vault_archive_service(request, state.inner(), context).await
+}
+
+pub(crate) async fn import_vault_archive_service(request: ImportArchiveRequest, state: &AppState,
+    context: crate::vault::VaultContext) -> Result<ImportCsvResponse,String> {
+    let _lifecycle = crate::vault::access(state, &context).await?;
+    let master = Zeroizing::new(request.master_password);
+    let source_password = Zeroizing::new(request.source_password);
+    if source_password.as_ref().is_some_and(|value| value.len() > 4096) {
+        return Err("Mot de passe source trop long".into());
+    }
+    let archive = Zeroizing::new(request.archive_base64);
+    let keyfile_encoded = Zeroizing::new(request.keyfile_base64);
+    let operation = csv_operation(&request.mode, request.entry_actions.as_deref())?;
+    crate::validate_session(state).await?;
+    let (user, key) = authenticate_for_csv_op(&master, state).await?;
+    drop(master);
+    if matches!(operation, CsvOperation::Import(_)) && get_security_monitor().is_readonly().await {
+        return Err("Le coffre est en lecture seule".into());
+    }
+    let bytes = super::import_archive::decode_base64(&archive, super::import_archive::MAX_ARCHIVE)?;
+    drop(archive);
+    let keyfile = keyfile_encoded.as_ref().map(|s| super::import_archive::decode_base64(s, 1024*1024)).transpose()?;
+    drop(keyfile_encoded);
+    // Heavy KDF and database parsing never execute on the async event loop.
+    let converted = if bytes.starts_with(&[0x03,0xd9,0xa2,0x9a,0x67,0xfb,0x4b,0xb5]) {
+        tokio::task::spawn_blocking(move || super::import_formats::keepass::kdbx(&bytes, source_password.as_deref(), keyfile.as_ref().map(|v| v.as_slice())))
+            .await.map_err(|_| "Lecture KDBX interrompue")??
+    } else {
+        if keyfile.is_some() { return Err("Le fichier-clé est réservé aux bases KDBX".into()); }
+        super::import_archive::convert(&bytes, source_password.as_deref(), None).await?
+    };
+    let files_dir = super::files::files_dir(state).await?;
+    let database = state.db.lock().await;
+    let db = database.as_ref().ok_or("Coffre indisponible")?;
+    process_converted(db, user, &key, converted, operation, Some(&files_dir)).await
+}
+
+fn note_fingerprint(title: &str, body: &str) -> Result<[u8;32], String> {
+    use sha2::Digest;
+    let bytes = Zeroizing::new(serde_json::to_vec(&(title,body)).map_err(|_| "Note invalide")?);
+    Ok(sha2::Sha256::digest(&*bytes).into())
+}
+
 async fn process_csv(
     db: &crate::database::Database,
     user_id: i64,
@@ -539,12 +601,26 @@ async fn process_csv(
     source_format: Option<&str>,
     operation: CsvOperation<'_>,
 ) -> Result<ImportCsvResponse, String> {
+    process_csv_with_owners(db,user_id,encryption_key,csv_content,source_format,operation,&mut HashMap::new()).await
+}
+
+async fn process_csv_with_owners(
+    db: &crate::database::Database,
+    user_id: i64,
+    encryption_key: &crate::secure_key::SecureKey,
+    csv_content: &str,
+    source_format: Option<&str>,
+    operation: CsvOperation<'_>,
+    owners: &mut HashMap<usize, crate::imported_attachments::Owner>,
+) -> Result<ImportCsvResponse, String> {
     // ── Parse CSV headers ──
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(true)
-        .has_headers(true)
-        .trim(csv::Trim::Headers)
-        .from_reader(csv_content.as_bytes());
+    let mut builder = csv::ReaderBuilder::new();
+    builder.flexible(false).has_headers(true).trim(csv::Trim::Headers);
+    // KeePass 1.x documents backslash-escaped quotes and backslashes.
+    if csv_content.trim_start_matches('\u{feff}').lines().next().is_some_and(|line| line.to_ascii_lowercase().contains("\"login name\"")) {
+        builder.escape(Some(b'\\')).double_quote(false);
+    }
+    let mut reader = builder.from_reader(csv_content.as_bytes());
 
     let headers = reader
         .headers()
@@ -560,7 +636,8 @@ async fn process_csv(
         }
         _ => header_map.contains_key("password"),
     };
-    if !has_password_column || header_map.len() != headers.len() {
+    let note_only = format == CsvFormat::Dashlane && (header_map.contains_key("note") || header_map.contains_key("notes"));
+    if (!has_password_column && !note_only) || header_map.len() != headers.len() {
         return Err(
             "Colonnes CSV non reconnues ou en double. Vérifiez le format sélectionné.".into(),
         );
@@ -589,9 +666,24 @@ async fn process_csv(
         decrypted_existing.push(pw);
     }
 
+    // Notes without attachments can be compared exactly without exposing their contents.
+    let note_snapshot = crate::sync_journal::snapshot("secure_notes", "n")?;
+    let existing_notes: Vec<String> = sqlx::query_scalar(&format!("SELECT {note_snapshot} FROM secure_notes n WHERE n.user_id=? AND NOT EXISTS(SELECT 1 FROM note_attachments a WHERE a.note_id=n.id AND a.user_id=n.user_id)"))
+        .bind(user_id).fetch_all(&db.pool).await.map_err(|e| e.to_string())?;
+    let mut seen_notes = std::collections::HashSet::new();
+    for raw in existing_notes {
+        let raw = serde_json::from_str(&raw).map_err(|_| "Note existante invalide")?;
+        let clear = crate::sync_portable::SecretValue(crate::commands::notes::sync_plain(&raw, encryption_key)?);
+        seen_notes.insert(note_fingerprint(clear.0["title"].as_str().ok_or("Note invalide")?, clear.0["body"].as_str().ok_or("Note invalide")?)?);
+    }
     // ── Parse all records ──
     let mut parsed_entries: Vec<ParsedCsvEntry> = Vec::new();
     let mut raw_passwords = Zeroizing::new(Vec::<String>::new());
+    let mut raw_totp = Zeroizing::new(Vec::<Option<String>>::new());
+    let mut raw_notes = Zeroizing::new(Vec::<Option<String>>::new());
+    let mut raw_folders = Zeroizing::new(Vec::<Option<Vec<String>>>::new());
+    let mut incompatibilities = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut error_count: usize = 0;
     let mut duplicate_count: usize = 0;
     let mut new_count: usize = 0;
@@ -600,25 +692,80 @@ async fn process_csv(
         match result {
             Ok(record) => match map_record_to_fields(&record, &header_map, &format) {
                 Ok((title, username, password, url, notes, category)) => {
-                    let dup = is_duplicate(&title, &username, &url, &decrypted_existing);
-                    let is_dup = dup.is_some();
-                    if is_dup {
-                        duplicate_count += 1;
+                    let is_note = is_note_record(&record, &header_map, &format);
+                    let dup = if is_note { None } else { is_duplicate(&title, &username, &url, &decrypted_existing) };
+                    let repeated = !is_note && !seen.insert((title.to_lowercase(), username.clone(), url.clone()));
+                    if repeated { incompatibilities.push(format!("Ligne {} : doublon dans le fichier", idx+2)); }
+                    let field = |name: &str| header_map.get(name).and_then(|&i| record.get(i)).filter(|v| !v.is_empty());
+                    let folder_path = if let Some(value) = field("folder_path_json") {
+                        serde_json::from_str::<Vec<String>>(value).map(Some).map_err(|_| "Chemin de dossier invalide".to_string())
                     } else {
-                        new_count += 1;
+                        Ok(super::import_formats::folder(&format, &|name| field(name).map(str::to_owned)).map(|path| {
+                            super::import_formats::parts(&format, &path).into_iter().map(str::to_owned).collect()
+                        }))
+                    };
+                    let folder_path = folder_path.and_then(|path| {
+                        if let Some(parts) = &path {
+                            crate::folder_store::validate_path(&parts.iter().map(String::as_str).collect::<Vec<_>>())?;
+                        }
+                        Ok(path)
+                    });
+                    let folder_error = folder_path.as_ref().err().cloned();
+                    raw_folders.push(folder_path.unwrap_or_default().filter(|path| !path.is_empty()));
+                    let otp = ["login_totp", "one-time password", "totp_secret", "totp", "otpsecret", "otpurl", "otpauth", "otp", "totp secret"]
+                        .iter().find_map(|name| field(name));
+                    let otp = otp.and_then(|value| {
+                        if secure_vault_crypto::TotpConfig::parse(value).is_ok() { Some(value.to_owned()) }
+                        else { incompatibilities.push(format!("Ligne {} : OTP incompatible", idx+2)); None }
+                    });
+                    raw_totp.push(otp);
+                    let mut stored_notes = notes.clone();
+                    // Preserve supported custom fields in the existing encrypted notes field.
+                    if let Some(fields) = field("fields").or_else(|| field("custom fields")) {
+                        let mut combined = stored_notes.clone().unwrap_or_default();
+                        combined.push_str("\nChamps personnalisés :\n");
+                        combined.push_str(fields);
+                        if combined.len() <= MAX_NOTES { stored_notes = Some(combined); }
+                        else { incompatibilities.push(format!("Ligne {} : champs personnalisés trop longs", idx+2)); }
                     }
-
+                    // Secondary identifiers and structured URL modes have no native
+                    // independent fields. Preserve their original values in encrypted notes.
+                    for (column, label) in [("email", "E-mail associé"), ("username2", "Identifiant secondaire"), ("username3", "Identifiant supplémentaire"), ("autofillurls", "URI et modes d’autoremplissage source")] {
+                        if let Some(value) = field(column) {
+                            if username.as_deref() == Some(value) { continue; }
+                            let mut combined = stored_notes.clone().unwrap_or_default();
+                            combined.push('\n'); combined.push_str(label); combined.push_str(" : "); combined.push_str(value);
+                            if combined.len() <= MAX_NOTES { stored_notes = Some(combined); }
+                            else { incompatibilities.push(format!("Ligne {} : métadonnées {} trop longues", idx+2, label)); }
+                        }
+                    }
+                    // Report columns whose values have no native interoperable representation.
+                    let mapped = ["name", "title", "account", "service", "site", "username", "username2", "username3", "autofillurls", "login_username", "login name", "login", "email", "user", "password", "login_password", "pass", "url", "login_uri", "uri", "website", "web site", "notes", "note", "notesplain", "comment", "comments", "extra", "category", "folder", "collections", "group", "grouping", "tags", "vault", "type", "fields", "custom fields", "login_totp", "one-time password", "totp_secret", "totp", "otpsecret", "otpurl", "otpauth", "otp", "totp secret", "httprealm", "folder_path_json"];
+                    let unsupported = header_map.iter().filter(|(name, index)| !mapped.contains(&name.as_str()) && record.get(**index).is_some_and(|v| !v.is_empty())).count();
+                    if unsupported > 0 { incompatibilities.push(format!("Ligne {} : {} champ(s) de métadonnées non pris en charge", idx+2, unsupported)); }
+                    if is_note && category.is_some() {
+                        let mut body = stored_notes.take().unwrap_or_default();
+                        body.push_str("\nDossier / tags : ");
+                        body.push_str(category.as_deref().unwrap_or_default());
+                        stored_notes = Some(body);
+                    }
+                    let note_duplicate = is_note && !seen_notes.insert(note_fingerprint(&title, stored_notes.as_deref().unwrap_or_default())?);
+                    if note_duplicate { incompatibilities.push(format!("Ligne {} : note identique déjà présente", idx+2)); }
+                    let is_dup = dup.is_some() || repeated || note_duplicate;
+                    if folder_error.is_some() { error_count += 1; } else if is_dup { duplicate_count += 1; } else { new_count += 1; }
+                    raw_notes.push(stored_notes);
                     parsed_entries.push(ParsedCsvEntry {
                         index: idx,
+                        is_note,
                         title,
                         username,
-                        password_preview: "••••••••".to_string(),
+                        password_preview: if is_note { "Note".into() } else { "••••••••".into() },
                         url,
                         notes,
                         category,
                         is_duplicate: is_dup,
                         existing_match: dup,
-                        parse_error: None,
+                        parse_error: folder_error,
                     });
                     raw_passwords.push(password);
                 }
@@ -626,6 +773,7 @@ async fn process_csv(
                     error_count += 1;
                     parsed_entries.push(ParsedCsvEntry {
                         index: idx,
+                        is_note: false,
                         title: String::new(),
                         username: None,
                         password_preview: String::new(),
@@ -637,12 +785,16 @@ async fn process_csv(
                         parse_error: Some(err),
                     });
                     raw_passwords.push(String::new());
+                    raw_totp.push(None);
+                    raw_notes.push(None);
+                    raw_folders.push(None);
                 }
             },
             Err(e) => {
                 error_count += 1;
                 parsed_entries.push(ParsedCsvEntry {
                     index: idx,
+                    is_note: false,
                     title: String::new(),
                     username: None,
                     password_preview: String::new(),
@@ -654,11 +806,15 @@ async fn process_csv(
                     parse_error: Some(format!("Erreur de parsing ligne {}: {}", idx + 2, e)),
                 });
                 raw_passwords.push(String::new());
+                raw_totp.push(None);
+                    raw_notes.push(None);
+                    raw_folders.push(None);
             }
         }
     }
 
     let total_parsed = parsed_entries.len();
+    let parse_errors: Vec<String> = parsed_entries.iter().filter_map(|entry| entry.parse_error.as_ref().map(|error| format!("Ligne {} : {error}", entry.index+2))).collect();
 
     // ════════════════════ PREVIEW MODE ════════════════════
     let CsvOperation::Import(actions) = operation else {
@@ -674,7 +830,9 @@ async fn process_csv(
             imported_count: 0,
             skipped_count: 0,
             overwritten_count: 0,
-            errors: Vec::new(),
+            errors: parse_errors,
+            incompatibilities,
+            available_files: 0, imported_files: 0, duplicate_files: 0,
             message: format!(
                 "{} entrées détectées (format {}): {} nouvelles, {} doublons, {} erreurs",
                 total_parsed,
@@ -686,6 +844,10 @@ async fn process_csv(
         });
     };
 
+    let mut folder_cache = {
+        let mut conn = db.pool.acquire().await.map_err(|_| "Coffre indisponible")?;
+        crate::folder_store::load(&mut conn, encryption_key, user_id).await?
+    };
     // Build action lookup map: index → action
     let action_map: HashMap<usize, &EntryAction> = actions.iter().map(|a| (a.index, a)).collect();
 
@@ -709,6 +871,26 @@ async fn process_csv(
                 skipped_count += 1;
             }
             "import" | "overwrite" => {
+                let path = raw_folders[i].as_ref().map(|parts| parts.iter().map(String::as_str).collect::<Vec<_>>());
+                let folder_checkpoint = folder_cache.len();
+                if entry.is_note {
+                    if action_str != "import" { import_errors.push(format!("Ligne {} : remplacement de note non pris en charge", entry.index+2)); continue; }
+                    let result = async {
+                        let mut tx = db.pool.begin().await.map_err(|e| e.to_string())?;
+                        let body = raw_notes[i].as_deref().unwrap_or_default();
+                        let id = crate::commands::notes::sync_write(&mut tx, encryption_key, user_id, None, &entry.title, body, None).await?;
+                        crate::sync_journal::finish_note(&mut tx,user_id,id).await?;
+                        if let Some(path) = &path {
+                            let folder = crate::folder_store::ensure_path_cached(&mut tx, encryption_key, user_id, path, &mut folder_cache).await?;
+                            crate::folder_store::assign(&mut tx, encryption_key, user_id, "secure_notes", id, folder.as_deref()).await?;
+                        }
+                        tx.commit().await.map_err(|e| e.to_string())?;
+                        Ok::<_, String>(id)
+                    }.await;
+                    if result.is_err() { folder_cache.truncate(folder_checkpoint); }
+                    match result { Ok(id) => { imported_count += 1; owners.insert(entry.index,("secure_notes",id)); }, Err(_) => import_errors.push(format!("Ligne {} : échec de création de la note", entry.index+2)) }
+                    continue;
+                }
                 let raw_password = &raw_passwords[i];
                 if raw_password.is_empty() {
                     import_errors.push(format!(
@@ -739,14 +921,27 @@ async fn process_csv(
                         username: entry.username.clone(),
                         password: raw_password.to_owned(),
                         url: entry.url.clone(),
-                        notes: entry.notes.clone(),
+                        notes: raw_notes[i].clone(),
                         category: entry.category.clone(),
-                        totp_secret: None,
+                        totp_secret: raw_totp[i].clone(),
                     };
-                    match crate::password_store::update(db, encryption_key, user_id, &request).await
-                    {
+                    let result = async {
+                        let mut tx = db.pool.begin().await.map_err(|_| "Coffre indisponible")?;
+                        let changed = crate::password_store::update_in(&mut tx, encryption_key, user_id, &request).await?;
+                        if changed {
+                            if let Some(path) = &path {
+                                let folder = crate::folder_store::ensure_path_cached(&mut tx, encryption_key, user_id, path, &mut folder_cache).await?;
+                                crate::folder_store::assign(&mut tx, encryption_key, user_id, "passwords", overwrite_id, folder.as_deref()).await?;
+                            }
+                        }
+                        tx.commit().await.map_err(|_| "Coffre indisponible")?;
+                        Ok::<_, String>(changed)
+                    }.await;
+                    if !matches!(result, Ok(true)) { folder_cache.truncate(folder_checkpoint); }
+                    match result {
                         Ok(true) => {
                             overwritten_count += 1;
+                            owners.insert(entry.index,("passwords",overwrite_id));
                             let _ = db
                                 .log_action(
                                     user_id,
@@ -778,14 +973,25 @@ async fn process_csv(
                         username: entry.username.clone(),
                         password: raw_password.to_owned(),
                         url: entry.url.clone(),
-                        notes: entry.notes.clone(),
+                        notes: raw_notes[i].clone(),
                         category: entry.category.clone(),
-                        totp_secret: None,
+                        totp_secret: raw_totp[i].clone(),
                     };
-                    match crate::password_store::insert(db, encryption_key, user_id, &request).await
-                    {
+                    let result = async {
+                        let mut tx = db.pool.begin().await.map_err(|_| "Coffre indisponible")?;
+                        let id = crate::password_store::insert_in(&mut tx, encryption_key, user_id, &request).await?;
+                        if let Some(path) = &path {
+                            let folder = crate::folder_store::ensure_path_cached(&mut tx, encryption_key, user_id, path, &mut folder_cache).await?;
+                            crate::folder_store::assign(&mut tx, encryption_key, user_id, "passwords", id, folder.as_deref()).await?;
+                        }
+                        tx.commit().await.map_err(|_| "Coffre indisponible")?;
+                        Ok::<_, String>(id)
+                    }.await;
+                    if result.is_err() { folder_cache.truncate(folder_checkpoint); }
+                    match result {
                         Ok(new_id) => {
                             imported_count += 1;
+                            owners.insert(entry.index,("passwords",new_id));
                             let _ = db
                                 .log_action(user_id, "CSV_IMPORT", "password", Some(new_id))
                                 .await;
@@ -817,8 +1023,11 @@ async fn process_csv(
         .log_action(user_id, "CSV_IMPORT_BATCH", "password", None)
         .await;
 
+    let success = import_errors.is_empty();
+    let error_count = error_count + import_errors.len();
+    import_errors.extend(parse_errors);
     Ok(ImportCsvResponse {
-        success: import_errors.is_empty(),
+        success,
         mode: "import".to_string(),
         detected_format: format_name(&format),
         total_parsed,
@@ -830,6 +1039,8 @@ async fn process_csv(
         skipped_count,
         overwritten_count,
         errors: import_errors,
+        incompatibilities,
+        available_files: 0, imported_files: 0, duplicate_files: 0,
         message: format!(
             "Import terminé: {} importés, {} écrasés, {} ignorés",
             imported_count, overwritten_count, skipped_count
@@ -859,6 +1070,7 @@ pub(crate) async fn export_passwords_csv_service(
 ) -> Result<ExportCsvResponse, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
     let master_password = Zeroizing::new(std::mem::take(&mut request.master_password));
+    if !request.confirm_plaintext { return Err("Confirmation explicite de l’export en clair requise".into()); }
     let (user_id, encryption_key) = authenticate_for_csv_op(&master_password, state).await?;
     drop(master_password);
 
@@ -876,9 +1088,10 @@ pub(crate) async fn export_passwords_csv_service(
 
     // Write FluXlock native format header
     csv_writer
-        .write_record(["title", "username", "password", "url", "notes", "category"])
+        .write_record(["title", "username", "password", "url", "notes", "category", "totp_secret", "folder_path_json"])
         .map_err(|e| format!("Erreur écriture en-têtes CSV: {}", e))?;
 
+    let folder_paths = crate::folder_store::password_paths(db, &encryption_key, user_id).await?;
     let mut count: usize = 0;
     for pw in &passwords {
         let read = |v: &str, field: &str| {
@@ -910,6 +1123,7 @@ pub(crate) async fn export_passwords_csv_service(
             .map(|v| read(v, "category"))
             .transpose()?
             .unwrap_or_default();
+        let totp = pw.totp_secret.as_deref().map(|v| read(v, "totp_secret")).transpose()?.unwrap_or_default();
         csv_writer
             .write_record([
                 title.as_str(),
@@ -918,6 +1132,8 @@ pub(crate) async fn export_passwords_csv_service(
                 url.as_str(),
                 notes.as_str(),
                 category.as_str(),
+                totp.as_str(),
+                folder_paths.get(&pw.id).map(String::as_str).unwrap_or(""),
             ])
             .map_err(|e| format!("Erreur écriture CSV ligne: {}", e))?;
         count += 1;
@@ -976,6 +1192,33 @@ mod tests {
             action: action.into(),
             overwrite_id,
         }
+    }
+
+    #[tokio::test]
+    async fn keepassxc_nested_groups_are_real_folders_and_invalid_path_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, user, key) = test_vault(dir.path()).await;
+        let csv = "Group,Title,Username,Password,URL,Notes,TOTP\nRoot/Travail/Projets,Compte,alice,synthetic,https://example.test,Note,JBSWY3DPEHPK3PXP";
+        let preview = process_csv(&db, user, &key, csv, Some("keepassxc"), CsvOperation::Preview).await.unwrap();
+        assert_eq!(preview.new_count, 1);
+        let before: i64 = sqlx::query_scalar("SELECT count(*) FROM vault_folders WHERE id<>'default'").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(before, 0);
+        let report = process_csv(&db, user, &key, csv, Some("keepassxc"), CsvOperation::Import(&[action(0, "import", None)])).await.unwrap();
+        assert_eq!(report.imported_count, 1);
+        let id = db.get_passwords(user).await.unwrap()[0].id;
+        let paths = crate::folder_store::password_paths(&db, &key, user).await.unwrap();
+        assert_eq!(serde_json::from_str::<Vec<String>>(&paths[&id]).unwrap(), ["Root", "Travail", "Projets"]);
+        let native = r#"title,username,password,url,notes,category,totp_secret,folder_path_json
+Other,bob,synthetic2,,,,,"[""A/B"",""C""]""#;
+        let report = process_csv(&db, user, &key, native, Some("fluxlock"), CsvOperation::Import(&[action(0, "import", None)])).await.unwrap();
+        assert_eq!(report.imported_count, 1);
+        let paths = crate::folder_store::password_paths(&db, &key, user).await.unwrap();
+        assert!(paths.values().any(|path| serde_json::from_str::<Vec<String>>(path).unwrap() == ["A/B", "C"]));
+        let invalid = format!("Group,Title,Username,Password,URL,Notes,TOTP\n{},Invalid,bob,synthetic,,,", "a/".repeat(33));
+        let report = process_csv(&db, user, &key, &invalid, Some("keepassxc"), CsvOperation::Import(&[action(0, "import", None)])).await.unwrap();
+        assert_eq!(report.imported_count, 0);
+        assert_eq!(report.error_count, 1);
+        assert_eq!(db.get_passwords(user).await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -1059,6 +1302,44 @@ mod tests {
         field: &str,
     ) -> Option<String> {
         value.map(|value| crate::password_store::decrypt(row, root, field, value, key).unwrap())
+    }
+
+    #[tokio::test]
+    async fn csv_preserves_otp_custom_fields_and_reports_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, user, key) = test_vault(dir.path()).await;
+        let csv = "folder,type,name,notes,fields,login_uri,login_username,login_password,login_totp\nWork,login,Example,Note,custom: value,https://example.test,alice,secret,JBSWY3DPEHPK3PXP\nWork,login,Example,Note,,https://example.test,alice,secret,invalid!";
+        let preview = process_csv(&db, user, &key, csv, None, CsvOperation::Preview).await.unwrap();
+        assert_eq!(preview.duplicate_count, 1);
+        assert_eq!(preview.incompatibilities.len(), 2);
+        let result = process_csv(&db, user, &key, csv, None, CsvOperation::Import(&[action(0, "import", None)])).await.unwrap();
+        assert_eq!(result.imported_count, 1);
+        let row = db.get_passwords(user).await.unwrap().remove(0);
+        let root = crate::password_store::migrate(&db, &key, user).await.unwrap();
+        assert_eq!(decrypt_optional(row.totp_secret.as_deref(), &row, &root, &key, "totp_secret").as_deref(), Some("JBSWY3DPEHPK3PXP"));
+        assert!(decrypt_optional(row.notes.as_deref(), &row, &root, &key, "notes").unwrap().contains("custom: value"));
+    }
+
+    #[tokio::test]
+    async fn bitwarden_json_import_preserves_notes_and_reports_passkeys() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db,user,key) = test_vault(dir.path()).await;
+        let json = r#"{"encrypted":false,"folders":[{"id":"a","name":"Work"}],"items":[{"type":1,"name":"login","folderId":"a","login":{"username":"alice","password":"synthetic","totp":"JBSWY3DPEHPK3PXP","uris":[{"uri":"https://example.test"}],"fido2Credentials":[{}]}},{"type":2,"name":"note","notes":"private note"},{"type":3,"name":"card"}]}"#;
+        let converted = super::super::import_json::convert(json).unwrap();
+        assert_eq!(converted.warnings.len(),1);
+        let preview = process_csv(&db,user,&key,&converted.csv,Some("bitwarden"),CsvOperation::Preview).await.unwrap();
+        assert_eq!(preview.error_count,1);
+        let entries = preview.entries.unwrap();
+        assert!(entries[1].is_note);
+        let actions = [action(0,"import",None),action(1,"import",None)];
+        let result = process_csv(&db,user,&key,&converted.csv,Some("bitwarden"),CsvOperation::Import(&actions)).await.unwrap();
+        assert_eq!(result.imported_count,2);
+        assert_eq!(db.get_passwords(user).await.unwrap().len(),1);
+        let notes: i64 = sqlx::query_scalar("SELECT count(*) FROM secure_notes").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(notes,1);
+        let repeated = process_csv(&db,user,&key,&converted.csv,Some("bitwarden"),CsvOperation::Preview).await.unwrap();
+        assert_eq!(repeated.duplicate_count,2);
+        assert!(super::super::import_json::convert(r#"{"encrypted":true}"#).is_err());
     }
 
     #[tokio::test]
@@ -1165,13 +1446,13 @@ mod tests {
                         &key,
                         "category",
                     );
+                    if let Some(otp) = expected["totp_secret"].as_str() {
+                        assert_eq!(decrypt_optional(stored.totp_secret.as_deref(), &stored, &root, &key, "totp_secret").as_deref(), Some(otp));
+                    }
                     let value = serde_json::to_value(stored).unwrap();
                     for field in ["title", "password", "username", "url", "notes", "category"] {
-                        assert_eq!(
-                            value[field], expected[field],
-                            "{} field {field}",
-                            fixture.label
-                        );
+                        let expected_field = if field == "notes" && expected.get("stored_notes").is_some() { "stored_notes" } else { field };
+                        assert_eq!(value[field], expected[expected_field], "{} field {field}", fixture.label);
                     }
                     value
                 })

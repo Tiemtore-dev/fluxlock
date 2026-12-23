@@ -255,6 +255,10 @@ enum Backup {
         input: PathBuf,
         #[arg(long)]
         same_password: bool,
+        #[arg(long, conflicts_with = "new_vault")]
+        merge: bool,
+        #[arg(long, value_name = "NAME")]
+        new_vault: Option<String>,
     },
     Inspect {
         path: PathBuf,
@@ -266,7 +270,10 @@ enum Csv {
         #[arg(long, default_value = "-")]
         input: PathBuf,
     },
-    Export,
+    Export {
+        #[arg(long)]
+        confirm_plaintext: bool,
+    },
 }
 #[derive(Subcommand)]
 enum Sync {
@@ -591,6 +598,8 @@ impl Program {
                     path: p,
                     input: data,
                     same_password,
+                    merge,
+                    new_vault,
                 } => {
                     let record = if *same_password {
                         crate::sync_portable::SecretValue(json!({"archive_password":password}))
@@ -604,6 +613,8 @@ impl Program {
                     Action::BackupRestore {
                         path: path(p)?,
                         archive_password,
+                        mode: if new_vault.is_some() { crate::commands::RestoreMode::NewVault } else if *merge { crate::commands::RestoreMode::Merge } else { crate::commands::RestoreMode::Replace },
+                        new_vault_name: new_vault.clone(),
                     }
                 }
             },
@@ -611,8 +622,8 @@ impl Program {
                 Csv::Import { input: p } => Action::CsvImport {
                     record: input(reader, p)?,
                 },
-                Csv::Export => Action::CsvExport {
-                    record: Value::Null,
+                Csv::Export { confirm_plaintext } => Action::CsvExport {
+                    record: serde_json::json!({"confirm_plaintext": confirm_plaintext}),
                 },
             },
             Command::Git { command } => match command {

@@ -454,7 +454,7 @@ pub(crate) async fn recover_files(db: &Database, dir: &Path) -> Result<(), Strin
         let name = entry.file_name();
         let Some(id) = name
             .to_str()
-            .and_then(|n| n.strip_prefix("note-"))
+            .and_then(|n| n.strip_prefix("note-").or_else(|| n.strip_prefix("merge-")).or_else(|| n.strip_prefix("import-")))
             .and_then(|n| n.strip_suffix(".senc"))
         else {
             continue;

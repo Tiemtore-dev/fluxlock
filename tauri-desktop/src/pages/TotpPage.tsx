@@ -1,3 +1,4 @@
+import { translate } from "../lib/language"
 import { useState, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Trash2, Clock, Copy, ShieldCheck, RefreshCw, QrCode, Upload } from 'lucide-react'
@@ -81,9 +82,9 @@ export default function TotpPage() {
       queryClient.invalidateQueries({ queryKey: ['passwords'] })
       setShowModal(false)
       setIssuer(''); setAccount(''); setSecretOrUri(''); setAlgorithm('SHA1'); setDigits(6); setPeriod(30)
-      toast('Code 2FA TOTP (RFC 6238) enregistré et chiffré', 'success')
+      toast(translate("Code 2FA TOTP (RFC 6238) enregistré et chiffré"), 'success')
     },
-    onError: (err) => toast('Erreur : ' + String(err), 'error'),
+    onError: (err) => toast(translate("Erreur : ") + String(err), 'error'),
   })
 
   const migrationMut = useMutation({
@@ -97,9 +98,9 @@ export default function TotpPage() {
       queryClient.invalidateQueries({ queryKey: ['passwords'] })
       setShowModal(false)
       setMigrationText(''); setQrImageBase64(''); setQrFileName('')
-      toast(`${res.imported_count} compte(s) 2FA migré(s) et chiffré(s) en Rust`, 'success')
+      toast(translate("{0} compte(s) 2FA migré(s) et chiffré(s) en Rust", res.imported_count), 'success')
     },
-    onError: (err) => toast('Erreur migration : ' + String(err), 'error'),
+    onError: (err) => toast(translate("Erreur migration : ") + String(err), 'error'),
   })
 
   const deleteMut = useMutation({
@@ -108,16 +109,16 @@ export default function TotpPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['totp-authenticators'] })
       queryClient.invalidateQueries({ queryKey: ['passwords'] })
-      toast('Authentificateur TOTP supprimé', 'success')
+      toast(translate("Authentificateur TOTP supprimé"), 'success')
     },
-    onError: (err) => toast('Erreur : ' + String(err), 'error'),
+    onError: (err) => toast(translate("Erreur : ") + String(err), 'error'),
   })
 
   const handleQrFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
     if (file.size > 15 * 1024 * 1024) {
-      toast('L’image dépasse la limite de 15 Mo', 'error')
+      toast(translate("L’image dépasse la limite de 15 Mo"), 'error')
       return
     }
     setQrFileName(file.name)
@@ -145,13 +146,11 @@ export default function TotpPage() {
 
   return (
     <WorkspacePage
-      title="Authentificateur 2FA (TOTP)"
-      description="Retrouvez vos codes de vérification. Ils se renouvellent automatiquement sur cet appareil."
+      title={translate("Authentificateur 2FA (TOTP)")}
+      description={translate("Retrouvez vos codes de vérification. Ils se renouvellent automatiquement sur cet appareil.")}
       actions={
         <>
-          <Button variant="secondary" icon={RefreshCw} onClick={() => void refetch()}>
-            Actualiser
-          </Button>
+          <Button variant="secondary" icon={RefreshCw} onClick={() => void refetch()}>{translate("Actualiser")}</Button>
           <Button
             variant="secondary"
             icon={QrCode}
@@ -159,50 +158,39 @@ export default function TotpPage() {
               setInputMode('migration')
               setShowModal(true)
             }}
-          >
-            Migrer / Scanner QR Code
-          </Button>
+          >{translate("Migrer / Scanner QR Code")}</Button>
           <Button
             icon={Plus}
             onClick={() => {
               setInputMode('manual')
               setShowModal(true)
             }}
-          >
-            Ajouter un code 2FA
-          </Button>
+          >{translate("Ajouter un code 2FA")}</Button>
         </>
       }
     >
       <section className="workspace-panel workspace-stack totp-guide" aria-labelledby="totp-guide-title">
         <details className="workspace-details">
-          <summary id="totp-guide-title">
-            Ajouter un compte ou migrer depuis Google Authenticator
-          </summary>
+          <summary id="totp-guide-title">{translate("Ajouter un compte ou migrer depuis Google Authenticator")}</summary>
           <div className="workspace-stack text-sm mt-2">
             <p>
-              <strong>Depuis Google Authenticator.</strong> Ouvrez <em>Menu → Transférer des comptes → Exporter des comptes</em>. Faites une capture du QR code, puis utilisez <strong>Migrer / Scanner QR Code</strong> pour l’importer dans le coffre.
-            </p>
+              <strong>{translate("Depuis Google Authenticator.")}</strong>{" " + translate("Ouvrez") + " "}<em>{translate("Menu → Transférer des comptes → Exporter des comptes")}</em>{translate(". Faites une capture du QR code, puis utilisez") + " "}<strong>{translate("Migrer / Scanner QR Code")}</strong>{" " + translate("pour l’importer dans le coffre.")}</p>
             <p>
-              <strong>Depuis un site.</strong> Faites une capture du QR code de configuration ou copiez sa clé. Choisissez <strong>Ajouter un code 2FA</strong>, puis l’onglet correspondant à ce que vous avez copié.
-            </p>
+              <strong>{translate("Depuis un site.")}</strong>{" " + translate("Faites une capture du QR code de configuration ou copiez sa clé. Choisissez") + " "}<strong>{translate("Ajouter un code 2FA")}</strong>{translate(", puis l’onglet correspondant à ce que vous avez copié.")}</p>
           </div>
         </details>
       </section>
 
       <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="totp-list">
-        <h2 id="totp-list">Codes 2FA actifs ({items.length})</h2>
-        <SearchBar value={search} onChange={setSearch} placeholder="Rechercher un service (GitHub, AWS, Google) ou un compte…" />
+        <h2 id="totp-list">{translate("Codes 2FA actifs (")}{items.length})</h2>
+        <SearchBar value={search} onChange={setSearch} placeholder={translate("Rechercher un service (GitHub, AWS, Google) ou un compte…")} />
         {isLoading ? (
           <p role="status" className="workspace-label">
-            <Spinner size={18} /> Chargement des codes…
-          </p>
+            <Spinner size={18} />{" " + translate("Chargement des codes…")}</p>
         ) : isError ? (
           <p role="alert" className="workspace-empty">{String(error)}</p>
         ) : filtered.length === 0 ? (
-          <p className="workspace-empty">
-            Aucun code 2FA TOTP configuré. Cliquez sur « Migrer / Scanner QR Code » ou « Ajouter un code 2FA ».
-          </p>
+          <p className="workspace-empty">{translate("Aucun code 2FA TOTP configuré. Cliquez sur « Migrer / Scanner QR Code » ou « Ajouter un code 2FA ».")}</p>
         ) : (
           <ul className="workspace-list">
             {filtered.map((item) => {
@@ -214,8 +202,8 @@ export default function TotpPage() {
                     <strong>{item.issuer}</strong>
                     {item.account && <span>{item.account}</span>}
                     <span>
-                      <Badge>{item.algorithm}</Badge> · {item.digits} chiffres ·{' '}
-                      {item.source === 'password' ? 'Lié à un identifiant du coffre' : 'Authentificateur dédié'}
+                      <Badge>{item.algorithm}</Badge> · {item.digits}{" " + translate("chiffres ·")}{' '}
+                      {item.source === 'password' ? translate("Lié à un identifiant du coffre") : translate("Authentificateur dédié")}
                     </span>
                   </div>
                   <div className="workspace-secret flex items-center gap-3">
@@ -228,7 +216,7 @@ export default function TotpPage() {
                     <span
                       className="font-mono text-xs flex items-center gap-1"
                       style={{ color: urgent ? 'var(--warning)' : 'var(--text-secondary)' }}
-                      title="Secondes restantes avant rotation RFC 6238"
+                      title={translate("Secondes restantes avant rotation RFC 6238")}
                     >
                       <Clock size={14} /> {remaining}s
                     </span>
@@ -245,21 +233,19 @@ export default function TotpPage() {
                         try {
                           await copy(item.code)
                           current()
-                          toast('Code copié — effacement demandé après 30 s', 'success')
+                          toast(translate("Code copié — effacement demandé après 30 s"), 'success')
                         } catch {
-                          toast('La copie du code a échoué.', 'error')
+                          toast(translate("La copie du code a échoué."), 'error')
                         }
                       }}
-                    >
-                      Copier le code
-                    </Button>
+                    >{translate("Copier le code")}</Button>
                     <Button
                       variant="ghost"
                       size="sm"
                       icon={Trash2}
-                      aria-label={`Supprimer ${item.issuer}`}
+                      aria-label={translate("Supprimer {0}", item.issuer)}
                       onClick={() => {
-                        if (confirm(`Supprimer le code 2FA pour « ${item.issuer} » ?`)) {
+                        if (confirm(translate("Supprimer le code 2FA pour « {0} » ?", item.issuer))) {
                           deleteMut.mutate({ id: item.id, source: item.source })
                         }
                       }}
@@ -272,7 +258,7 @@ export default function TotpPage() {
         )}
       </section>
 
-      <Modal open={showModal} onClose={() => { if (!createMut.isPending && !migrationMut.isPending) closeEditor() }} title="Ajouter un code de vérification" width={620}>
+      <Modal open={showModal} onClose={() => { if (!createMut.isPending && !migrationMut.isPending) closeEditor() }} title={translate("Ajouter un code de vérification")} width={620}>
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -284,28 +270,22 @@ export default function TotpPage() {
           }}
           className="flex flex-col gap-4"
         >
-          <div className="workspace-segments" role="group" aria-label="Mode de saisie de la graine TOTP">
+          <div className="workspace-segments" role="group" aria-label={translate("Mode de saisie de la graine TOTP")}>
             <button
               type="button"
               aria-pressed={inputMode === 'manual'}
               onClick={() => setInputMode('manual')}
-            >
-              Clé Base32
-            </button>
+            >{translate("Clé Base32")}</button>
             <button
               type="button"
               aria-pressed={inputMode === 'uri'}
               onClick={() => setInputMode('uri')}
-            >
-              URL otpauth://
-            </button>
+            >{translate("URL otpauth://")}</button>
             <button
               type="button"
               aria-pressed={inputMode === 'migration'}
               onClick={() => setInputMode('migration')}
-            >
-              QR code ou migration
-            </button>
+            >{translate("QR code ou migration")}</button>
           </div>
 
           {inputMode === 'manual' ? (
@@ -314,40 +294,36 @@ export default function TotpPage() {
                 label="Service"
                 value={issuer}
                 onChange={(e) => setIssuer(e.target.value)}
-                placeholder="Ex: GitHub, Google, AWS, Binance…"
+                placeholder={translate("Ex: GitHub, Google, AWS, Binance…")}
                 required
               />
               <Input
-                label="Compte ou adresse email"
+                label={translate("Compte ou adresse email")}
                 value={account}
                 onChange={(e) => setAccount(e.target.value)}
-                placeholder="Ex: alice@example.com"
+                placeholder={translate("Ex: alice@example.com")}
               />
               <Input
-                label="Clé de configuration (sous le QR code)"
+                label={translate("Clé de configuration (sous le QR code)")}
                 value={secretOrUri}
                 onChange={(e) => setSecretOrUri(e.target.value)}
-                placeholder="Ex: JBSWY3DPEHPK3PXP"
+                placeholder={translate("Ex: JBSWY3DPEHPK3PXP")}
                 required
               />
               <div className="grid grid-cols-3 gap-3">
-                <label className="workspace-field">
-                  Algorithme HMAC
-                  <select value={algorithm} onChange={(e) => setAlgorithm(e.target.value)}>
+                <label className="workspace-field">{translate("Algorithme HMAC")}<select value={algorithm} onChange={(e) => setAlgorithm(e.target.value)}>
                     <option value="SHA1">SHA-1 (Standard)</option>
                     <option value="SHA256">SHA-256</option>
                     <option value="SHA512">SHA-512</option>
                   </select>
                 </label>
-                <label className="workspace-field">
-                  Chiffres
-                  <select value={digits} onChange={(e) => setDigits(Number(e.target.value))}>
-                    <option value={6}>6 chiffres</option>
-                    <option value={8}>8 chiffres</option>
+                <label className="workspace-field">{translate("Chiffres")}<select value={digits} onChange={(e) => setDigits(Number(e.target.value))}>
+                    <option value={6}>{translate("6 chiffres")}</option>
+                    <option value={8}>{translate("8 chiffres")}</option>
                   </select>
                 </label>
                 <Input
-                  label="Période (sec)"
+                  label={translate("Période (sec)")}
                   type="number"
                   value={String(period)}
                   onChange={(e) => setPeriod(Number(e.target.value) || 30)}
@@ -356,7 +332,7 @@ export default function TotpPage() {
             </>
           ) : inputMode === 'uri' ? (
             <Input
-              label="Collez toute l’URL otpauth://totp/…"
+              label={translate("Collez toute l’URL otpauth://totp/…")}
               value={secretOrUri}
               onChange={(e) => setSecretOrUri(e.target.value)}
               placeholder="otpauth://totp/GitHub:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
@@ -365,18 +341,14 @@ export default function TotpPage() {
           ) : (
             <div className="workspace-stack">
               <div className="rounded-lg p-3 border border-bd bg-input flex flex-col gap-2">
-                <p className="text-sm font-medium text-tx-secondary">
-                  Importer une image de QR code
-                </p>
+                <p className="text-sm font-medium text-tx-secondary">{translate("Importer une image de QR code")}</p>
                 <div className="flex items-center gap-3 flex-wrap">
                   <Button
                     type="button"
                     variant="secondary"
                     icon={Upload}
                     onClick={() => qrInputRef.current?.click()}
-                  >
-                    Choisir une capture d’écran / image QR Code
-                  </Button>
+                  >{translate("Choisir une capture d’écran / image QR Code")}</Button>
                   <input
                     ref={qrInputRef}
                     type="file"
@@ -384,14 +356,12 @@ export default function TotpPage() {
                     onChange={handleQrFileChange}
                     hidden
                   />
-                  {qrFileName && <span className="text-xs font-mono">{qrFileName} (prêt à décoder en RAM)</span>}
+                  {qrFileName && <span className="text-xs font-mono">{qrFileName}{" " + translate("(prêt à décoder en RAM)")}</span>}
                 </div>
               </div>
 
               <div>
-                <label htmlFor="totp-migration-textarea" className="block text-xs font-medium text-tx-secondary uppercase mb-1">
-                  Ou coller un lien Google Authenticator ou des liens otpauth://
-                </label>
+                <label htmlFor="totp-migration-textarea" className="block text-xs font-medium text-tx-secondary uppercase mb-1">{translate("Ou coller un lien Google Authenticator ou des liens otpauth://")}</label>
                 <textarea
                   id="totp-migration-textarea"
                   rows={4}
@@ -413,12 +383,10 @@ export default function TotpPage() {
               disabled={inputMode === 'migration' && !qrImageBase64 && !migrationText.trim()}
             >
               {inputMode === 'migration'
-                ? 'Importer dans le coffre'
-                : 'Enregistrer le code 2FA'}
+                ? translate("Importer dans le coffre")
+                : translate("Enregistrer le code 2FA")}
             </Button>
-            <Button type="button" variant="secondary" fullWidth disabled={createMut.isPending || migrationMut.isPending} onClick={closeEditor}>
-              Annuler
-            </Button>
+            <Button type="button" variant="secondary" fullWidth disabled={createMut.isPending || migrationMut.isPending} onClick={closeEditor}>{translate("Annuler")}</Button>
           </div>
         </form>
       </Modal>

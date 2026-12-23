@@ -1,3 +1,4 @@
+import { translate } from "../lib/language"
 import { clearVaultClipboard } from '../lib/vault-clipboard'
 import { create } from 'zustand'
 import { auth, type VaultDescriptor, type VaultOverview } from '../lib/vault-service'
@@ -31,7 +32,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   vaults: [], selectedVault: null, startupError: null,
   setStartupError: (startupError) => set({ startupError, dbReady: false }),
   setAuth: (user, token) => {
-    if (!get().selectedVault) throw new Error('Aucun coffre sélectionné')
+    if (!get().selectedVault) throw new Error(translate("Aucun coffre sélectionné"))
     setVaultToken(token)
     set({ user, isAuthenticated: true, lockError: null })
   },

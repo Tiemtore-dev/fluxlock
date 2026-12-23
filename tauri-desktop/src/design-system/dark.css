@@ -1,64 +1,9 @@
 /* Dark appearance only. The light system remains in tokens.css and index.css. */
+@import './dark-palette.css';
+
 .dark {
-  --bg-void: #15191f;
-  --bg-sidebar: #101318;
-  --bg-surface: #1c222a;
-  --bg-elevated: #252d37;
-  --bg-input: #131920;
-  --bg-hover: #29323d;
-  --bg-active: #35404d;
-  --bg-overlay: #080b10cc;
-  --accent: #dbc295;
-  --accent-hover: #ead7b4;
-  --accent-muted: #343129;
-  --accent-text: #e1cda9;
-  --text-primary: #edf0f5;
-  --text-secondary: #c2ccd8;
-  --text-muted: #a0aebe;
-  --text-disabled: #7d8a9a;
-  --text-inverse: #1b2027;
-  --border: #35404d;
-  --border-hover: #758397;
-  --control-border: #758397;
-  --border-focus: #dbc295;
-  --border-error: #ee9b98;
-  --danger: #ffaaa6;
-  --danger-hover: #ffc4bf;
-  --danger-fg: #331819;
-  --danger-muted: #3b2429;
-  --warning: #e9c080;
-  --warning-muted: #3b3021;
-  --success: #9bceae;
-  --success-muted: #20352d;
-  --info: #accbec;
-  --info-muted: #243347;
-  --shadow-sm: 0 2px 4px #080b101a;
-  --shadow-md: 0 12px 32px #080b1033;
-  --shadow-lg: 0 24px 72px #080b1080;
   --dark-auth-width: 480px;
   --dark-register-width: 520px;
-}
-
-.dark[data-theme='ocean'] {
-  --accent: #9ac9e3;
-  --accent-hover: #c0e2f3;
-  --accent-text: #bbdef3;
-  --accent-muted: #243442;
-  --border-focus: #9ac9e3;
-}
-.dark[data-theme='amethyst'] {
-  --accent: #c4b5e5;
-  --accent-hover: #ded3f4;
-  --accent-text: #d7c9f1;
-  --accent-muted: #302d41;
-  --border-focus: #c4b5e5;
-}
-.dark[data-theme='sunset'] {
-  --accent: #e5b39b;
-  --accent-hover: #f2d0bd;
-  --accent-text: #f0c5af;
-  --accent-muted: #3c2e2b;
-  --border-focus: #e5b39b;
 }
 
 /* Navigation has its own quiet surface; selection stays distinct on hover. */

@@ -207,14 +207,24 @@ Le chiffrement se fait par **flux** (streaming), ce qui permet de traiter des fi
 2. Choisissez l'emplacement de sauvegarde
 3. Le fichier est déchiffré et enregistré à l'endroit choisi
 
-### Partager un fichier chiffré
+### Partager une archive chiffrée
 
-1. Cliquez sur l'icône de partage à côté d'un fichier
-2. Saisissez l'**email du destinataire**
-3. Choisissez la **durée d'expiration** du partage (en jours)
-4. Un lien de partage sécurisé est généré
+Dans **Fichiers**, ouvrez **Fichiers partagés**.
 
-Vous pouvez gérer vos partages actifs depuis la page **Mes Partages** (accessible via le menu), où vous pouvez voir la durée restante et révoquer un partage à tout moment.
+1. Créez votre identité de partage. Les clés X-Wing (ML-KEM-768 et X25519) et ML-DSA-65 sont générées indépendamment des clés du coffre. Les clés privées sont protégées dans le coffre.
+2. Exportez votre carte publique (.fluxcontact) ou copiez-la. Transmettez-la à votre interlocuteur. Communiquez-lui aussi votre empreinte complète de 64 caractères par un canal indépendant, par exemple de vive voix.
+3. Importez les cartes de vos contacts et attribuez-leur un nom local. Un nouveau contact est non vérifié. Pour le vérifier, comparez l'empreinte avec le contact par ce canal indépendant, puis saisissez l'empreinte qu'il vous a communiquée dans **Vérifier l'empreinte**.
+4. Dans **Créer un partage**, cochez les éléments à transmettre. Le filtre par type et la recherche permettent de retrouver les mots de passe, OTP, fichiers, notes, cartes, profils, documents d’identité, clés et passkeys réplicables. Vous pouvez sélectionner une seule fiche ou combiner plusieurs types. Les OTP liés et les pièces jointes sont inclus lorsque vous les sélectionnez. Partager un OTP transmet sa graine et ses paramètres, ce qui permet au destinataire de générer les futurs codes.
+5. Choisissez **Identité cryptographique**, puis cochez un ou plusieurs contacts vérifiés. En mode **Token**, l'archive est protégée par une capacité secrète aléatoire de 256 bits, à copier lors de la création et à communiquer séparément du fichier.
+6. Cliquez sur **Créer l’archive de partage** et enregistrez le fichier .fluxshare. Le chiffrement et la signature sont réalisés localement. Transmettez ce fichier par le canal de votre choix (courriel, WhatsApp, Telegram, clé USB, etc.). Si vous avez sélectionné un fichier unique, **Partager le fichier seul** crée également un document chiffré destiné à être enregistré directement après réception.
+
+Pour recevoir une archive, ouvrez **Recevoir un partage** et sélectionnez le .fluxshare. FluXlock vérifie sa signature et son contenu chiffré avant de présenter l'empreinte et l'état de l'expéditeur. Seul un contact dont l'empreinte a été comparée est identifié comme vérifié. Les expéditeurs non vérifiés, inconnus ou associés à une ancienne clé nécessitent une confirmation explicite. Les expéditeurs révoqués sont refusés. Pour un partage par token, saisissez la capacité communiquée.
+
+Cliquez sur **Importer dans mon coffre**. Les fiches sont déchiffrées, validées puis rechiffrées avec les clés de votre propre coffre. Un rapport indique le nombre de fiches importées, les doublons ignorés et les incompatibilités éventuelles. Les fichiers seuls, y compris ceux créés avec le format précédent, gardent l'action **Déchiffrer et enregistrer**. Les nouveaux partages par identité utilisent HKDF-SHA3-256 pour protéger la clé de l’archive. Les fichiers et archives créés avec les précédentes versions demeurent lisibles dans cette version de FluXlock. Les correspondants doivent utiliser une version prenant en charge les nouveaux manifestes pour ouvrir les nouveaux partages.
+
+**Renouveler mes clés** crée une nouvelle identité et conserve les clés précédentes pour les documents reçus. Exportez la nouvelle carte et communiquez la nouvelle empreinte à vos contacts. Un changement de clé dans le carnet exige une nouvelle comparaison indépendante. Une révocation locale retire la clé des destinations autorisées pour les nouveaux échanges. Elle doit être communiquée aux correspondants ; un destinataire qui détient déjà une clé et un fichier chiffré peut toujours en déchiffrer le contenu.
+
+Une sauvegarde complète conserve les identités et le carnet. La fusion d'une archive peut récupérer les anciennes clés privées manquantes sous forme d'identités historiques, sans les activer. Les partages par ancienne liaison et leurs dates d'expiration restent visibles dans **Liens de partage**.
 
 ### Informations affichées
 
@@ -283,31 +293,32 @@ hexadécimaux. Un jeton externe ou un autre format peut être conservé comme op
 
 Depuis la barre latérale, cliquez sur **Transfert**.
 
-Le transfert P2P permet d'envoyer des mots de passe, fichiers et clés entre deux appareils **sur le même réseau local**, sans passer par Internet.
+Le transfert P2P permet d’envoyer des mots de passe, fichiers et notes entre deux appareils **sur le même réseau local**, sans passer par Internet.
 
 ### Envoyer des données
 
 1. Allez dans l'onglet **Envoyer**
-2. Choisissez le type de données à envoyer : **Mots de passe**, **Fichiers** ou **Clés**
+2. Choisissez le type de données à envoyer : **Mots de passe**, **Fichiers** ou **Notes**
 3. Sélectionnez les éléments à transférer
-4. FluXlock génère un **code wormhole** (ex. `7-guitar-violin`)
+4. FluXlock affiche un **QR temporaire de transfert** ; **Utiliser le code manuel** affiche le même code temporaire pour une saisie accessible
 5. Communiquez ce code au destinataire
 
 ### Recevoir des données
 
 1. Allez dans l'onglet **Recevoir**
 2. Saisissez le **code wormhole** reçu de l'expéditeur
-3. Les données sont transférées et re-chiffrées automatiquement dans votre coffre
+3. Comparez le code de vérification affiché sur les deux appareils et confirmez la réception. L’expéditeur doit aussi confirmer l’envoi
+4. Les données reçues sont rechiffrées avec la clé du coffre destinataire
 
 ### Vérification de sécurité
 
-Lors du transfert, un **numéro de sécurité** et un **identicon visuel** (grille de couleurs 3×3) sont affichés des deux côtés. Vérifiez qu'ils correspondent pour garantir que personne n'intercepte le transfert.
+Pour recevoir par caméra, choisissez **Scanner un QR code** dans **Recevoir**, autorisez la caméra puis cadrez le QR. L’aperçu et le décodage restent locaux, sans microphone ni service Internet. Le scan remplace uniquement la saisie du code ; aucune donnée du coffre n’est transférée à ce stade. Caméra absente, occupée ou refusée : revenez au code manuel. La caméra s’arrête à la lecture, à l’annulation, au changement d’écran, au verrouillage ou en arrière-plan.
 
-### Appareils de confiance
+Avant le transfert, comparez le **code de vérification** affiché des deux côtés. Refusez si les valeurs diffèrent. La saisie du code temporaire et la comparaison de cette valeur sont deux étapes distinctes.
 
-L'onglet **Pairs** affiche les appareils avec lesquels vous avez déjà effectué un transfert. Vous pouvez :
-- Voir la liste des appareils de confiance
-- Supprimer un appareil de confiance
+### Appareils associés
+
+Dans **Transferts → Appareils**, l’appairage associe les identités des appareils. Affichez le QR d’appairage ou saisissez le code manuel, puis comparez le code de vérification sur les deux appareils et confirmez chacun. Le jumelage n’est enregistré qu’après ces accords et la preuve des identités ; annulation, expiration ou verrouillage interrompent l’opération. La synchronisation du contenu nécessite une autorisation distincte sur chacun. Un transfert ponctuel depuis **Envoyer** ou **Recevoir** garde sa propre confirmation et ne donne pas une autorisation permanente de synchronisation.
 
 ---
 
@@ -387,6 +398,10 @@ Depuis la barre latérale, cliquez sur **Paramètres**.
 - **Thème** : basculer entre le mode sombre et le mode clair
 - **Couleur d'accentuation** : choisissez entre la couleur par défaut, Océan, Améthyste et Crépuscule.
 
+### Langue
+
+Dans **Paramètres → Langue**, choisissez **Français** ou **English**. L’interface change immédiatement. La préférence est enregistrée pour l’application sur cet appareil et reste active après le verrouillage ou le redémarrage. Le français est la langue initiale.
+
 ### Sécurité
 
 - **Verrouillage automatique** : activez/désactivez le verrouillage automatique après une période d'inactivité
@@ -412,9 +427,13 @@ Sur macOS, la clé qui sert aux opérations du coffre reste en mémoire pendant 
 
 ### Synchronisation entre appareils
 
-Dans **Transferts → Appareils**, créez un code d’appairage sur le premier appareil, puis saisissez-le sur le second. Les appareils compatibles échangent leurs listes signées de pairs de confiance au moment du jumelage.
+Dans **Transferts → Appareils**, créez un code d’appairage sur le premier appareil, puis saisissez-le sur le second. Configurez ensuite l’autorisation de synchronisation du contenu sur les deux appareils, dont les coffres doivent être déverrouillés et joignables sur le réseau local. **Découverte locale** permet d’activer la visibilité et de rechercher les appareils à proximité.
 
-Pour resynchroniser ces listes automatiquement, déverrouillez les deux coffres et choisissez **Rendre cet appareil visible** dans **Découverte et pairs de confiance** sur chacun. Les deux appareils doivent utiliser une version qui prend en charge cette synchronisation et être sur le même réseau local. Les mots de passe et les fichiers s’échangent depuis **Envoyer** et **Recevoir**.
+Le groupe identifie l’historique partagé du coffre ; son identifiant public n’est pas un secret et ne donne aucun droit d’accès. Dans **Groupe**, créez un groupe neuf : cet appareil en devient créateur et administrateur. Pour rejoindre, choisissez un appareil administrateur déjà appairé, saisissez l’identifiant public et demandez l’adhésion. Vous pouvez aussi afficher l’identifiant public en QR et le scanner dans **Rejoindre un autre groupe** : cela remplit seulement l’identifiant. Choisissez toujours l’appareil administrateur et envoyez explicitement la même demande. Un administrateur doit accepter ; vérifiez ensuite le groupe et l’identité affichée avant de confirmer. Le contenu nécessite toujours une autorisation distincte.
+
+Le créateur peut nommer un membre administrateur. Un administrateur peut accepter des membres, mais seul le créateur modifie les rôles administratifs. Les demandes expirent après cinq minutes et disparaissent au verrouillage. Pour un groupe existant sans créateur enregistré, proposez explicitement un créateur : chaque appareil recensé doit approuver. Vérifiez aussi les appareils hors ligne ou inconnus avant la migration et conservez une sauvegarde chiffrée : un ancien binaire ne pourra pas ouvrir le journal administré. Retirer un rôle admin arrête les admissions qui dépendent de ce rôle jusqu’à leur réadmission ; les données reçues restent conservées. La révocation se propage lorsque les appareils communiquent.
+
+L’ancienne rubrique **Pairs de confiance** et ses actions dédiées ont été retirées. Les appareils appairés et les autorisations de contenu restent les contrôles utilisés par la synchronisation actuelle.
 
 ### Mode isolation
 
@@ -456,7 +475,7 @@ Après la réinitialisation, vous serez redirigé vers la page de création de c
 
 L’extension Chromium est disponible en développement local avec l’application issue des mêmes sources. Suivez [les instructions de construction, d’installation et d’appairage](../browser-extension/README.md). Elle n’est pas encore publiée dans un store.
 
-Dans **Paramètres → Extension de navigateur**, activez la passerelle puis connectez le profil en comparant les empreintes dans les deux fenêtres. Pour remplir une page HTTPS, ouvrez l’extension et authentifiez-vous dans la fenêtre de l’application FluXlock. Revenez ensuite dans l’extension et choisissez l’email/username voulu ; aucun mot de passe n’est affiché dans cette liste. Le coffre se verrouille avant l’envoi du seul mot de passe choisi. Une nouvelle demande exige une nouvelle authentification.
+Dans **Paramètres → Extension de navigateur**, activez la passerelle puis connectez le profil en comparant les empreintes dans les deux fenêtres. Avec l’application et l’extension mises à jour, l’ouverture de l’extension démarre FluXlock si nécessaire. L’appairage est conservé pour chaque coffre autorisé entre les redémarrages. Le mot de passe maître ou la biométrie reste nécessaire avant l’accès à une entrée. Si un ancien appairage est incomplet, révoquez-le une fois et confirmez les deux empreintes de nouveau. Pour remplir une page HTTPS, ouvrez l’extension et authentifiez-vous dans la fenêtre de l’application FluXlock. Revenez ensuite dans l’extension et choisissez l’email/username voulu ; aucun mot de passe n’est affiché dans cette liste. Le coffre se verrouille avant l’envoi du seul mot de passe choisi. Une nouvelle demande exige une nouvelle authentification.
 
 Le nom de site et son port doivent correspondre exactement à l’URL enregistrée, après normalisation IDNA ; `www` et les sous-domaines sont distincts. Le navigateur et le site peuvent lire les valeurs du compte choisi une fois remplies dans le formulaire. Les mots de passe des autres comptes ne leur sont pas envoyés. La révocation d’un profil se fait dans les paramètres du coffre.
 
@@ -502,6 +521,71 @@ le site source. Vérifier que le site a accepté ce mot de passe, puis confirmer
 son identité dans FluXlock et choisir une nouvelle fiche ou une fiche précise
 à mettre à jour. « Pas cette fois » efface la proposition ; « Ne plus proposer
 pour ce site » désactive son observation. Le délai de la proposition est de deux
-minutes. La capture manuelle et la génération d’un mot de passe fort sont aussi
+minutes. La proposition est chiffrée dans le stockage de session du navigateur et supprimée après consommation ou expiration. La capture manuelle et la génération d’un mot de passe fort sont aussi
 accessibles dans les options. L’extension exige l’application native mise à jour.
 Voir [les étapes et limites](../browser-extension/README.md).
+
+### Sauvegardes distantes chiffrées
+
+La page **Sauvegardes** présente les dernières copies locales et les destinations distantes configurées. **Voir toutes les sauvegardes** ouvre une page qui réunit les archives locales et les archives authentifiées du coffre courant, regroupées par destination distante. Les archives d'une destination sont chargées indépendamment ; un fournisseur indisponible affiche sa propre erreur avec une action de réessai.
+
+Le bouton **Comment ça fonctionne ?** ouvre l'aide intégrée, disponible hors connexion. Elle couvre les types de sauvegardes, la configuration des fournisseurs, l'automatisation, la restauration et la récupération sur un nouvel appareil. Les boutons d'information à côté des modes automatiques expliquent leurs effets et donnent des exemples concrets. Les formulaires de création et de restauration précisent le rôle des mots de passe demandés.
+
+Dans **Sauvegarde distante chiffrée**, utilisez **Ajouter une destination** pour ouvrir l'assistant. Donnez un nom à chaque destination pour identifier vos comptes, y compris plusieurs comptes du même fournisseur. Les quatre étapes sont le choix de la destination, la connexion (indications spécifiques au fournisseur), les modes de sauvegarde et la vérification/activation. Les champs requis sont vérifiés avant chaque étape. Le récapitulatif final ne montre aucun secret. La vérification native de la connexion et du dossier précède l'enregistrement de la destination ; la première sauvegarde confirme le dépôt effectif. **Gérer** ouvre une vue dédiée avec ses archives, son activité et les actions de sauvegarde/restauration. **Modifier la configuration** ouvre le même assistant avec les paramètres existants. Chaque destination dispose de ses propres modes de sauvegarde et de sa propre désactivation. Désactiver une destination conserve les archives déjà déposées. Le bouton **Retour aux sauvegardes** ramène à la liste des destinations.
+
+Activez séparément **Sauvegarde incrémentale continue** et **Sauvegarde complète quotidienne** à une heure locale. Vous pouvez cumuler les deux options sur la même destination, ou les laisser toutes deux désactivées pour un usage manuel. Une échéance complète est prioritaire au prochain passage du worker disponible. Si le coffre est verrouillé à cette heure, la préparation est reportée au prochain déverrouillage. Le mode continu prépare les modifications lorsque le coffre est ouvert et envoie les nouveaux blocs chiffrés avec un manifeste de version. Des transferts déjà préparés peuvent reprendre pendant le verrouillage sans conserver le mot de passe maître.
+
+Pour une sauvegarde complète manuelle, ouvrez **Gérer**, choisissez **Sauvegarder maintenant** puis indiquez un nom dans le dialogue de création. Les noms d'usage et dates sont chiffrés. Les archives sont chargées à l'ouverture de la vue de gestion ou de la page Toutes les sauvegardes. **Choisir pour restaurer** ouvre la restauration après récupération. Celle-ci exige le mot de passe maître d'origine et la confirmation du coffre actuel. Pendant une autorisation externe, **Annuler la connexion** permet d'interrompre l'enrôlement.
+
+Une archive complète peut être copiée et restaurée seule. Chaque archive complète ou manifeste incrémental est publié sous un nom opaque unique ; FluXlock ne remplace pas les versions précédentes et une suppression dans le coffre ne supprime pas les versions déjà déposées. Pour une sauvegarde incrémentale, conservez le manifeste .svbackup ainsi que le dossier opaque repo-… et tous les blocs référencés. Le fournisseur et les personnes autorisées à supprimer les objets distants peuvent néanmoins effacer des sauvegardes. Le dépôt dans un dossier monté ne confirme pas à lui seul la disponibilité Internet ; consultez l'état du client de stockage. Configurez chaque coffre indépendamment. Conservez aussi une sauvegarde complète indépendante.
+
+#### Restaurer une sauvegarde distante
+
+1. Ouvrez **Voir toutes les sauvegardes**, ou **Gérer** sur la destination appropriée. Choisissez l'archive complète autonome ou la version incrémentale à la date voulue.
+2. Si le coffre source est différent, connectez le même compte et le même dépôt depuis le coffre de récupération. Dans **Gérer**, choisissez **Récupérer un ancien coffre**, saisissez le mot de passe maître d'origine et sélectionnez **Rechercher les archives d’un ancien coffre**.
+3. Choisissez **Choisir pour restaurer**. FluXlock télécharge l'archive et, pour une version incrémentale, les blocs qu'elle référence. Saisissez de nouveau le mot de passe d'origine si demandé.
+4. Dans la confirmation, entrez le mot de passe de la sauvegarde (le mot de passe maître du coffre source à la date de l'archive) et le mot de passe actuel du coffre de destination. Choisissez ensuite le remplacement, la fusion ou un nouveau coffre indépendant. Pour récupérer un seul fichier, le mode coffre indépendant permet d'ouvrir la sauvegarde séparément.
+
+Le chiffrement et la reconstruction ont lieu localement. Le mot de passe maître et le sel du coffre permettent de reconstruire sa clé de 256 bits via Argon2id ; HKDF-SHA3-256 dérive des sous-clés propres au dépôt, aux noms de blocs, à leur chiffrement et à l'enveloppe de chaque archive. Les blocs de 1 Mio sont authentifiés et chiffrés par XChaCha20-Poly1305, et leur nom est un MAC d'une empreinte du contenu avec une clé dédiée. Le manifeste chiffré contient la composition intégrale de la version, dont l'ordre des blocs et les chemins. Il est publié après les blocs nécessaires ; les blocs déjà présents sont vérifiés et réutilisés. La sauvegarde complète contient une archive autonome chiffrée avec une clé d'enveloppe distincte et un mot de passe interne dérivé propre à l'archive. Le fournisseur peut observer la taille, le nombre d'objets et leurs dates de transfert, ainsi que la réutilisation des identifiants de blocs dans un même dépôt. Il n'a pas besoin des clés du coffre.
+
+#### Connexion directe à un fournisseur
+
+Choisissez **Fournisseur de stockage** puis **Configurer la connexion dans FluXlock**. Les connecteurs directs utilisent Rclone 1.76.1, un programme libre inclus dans les paquets desktop préparés avec le nouveau workflow de distribution. Renseignez les champs du fournisseur et choisissez un dossier réservé aux sauvegardes. Pour Google Drive, Dropbox, OneDrive et kDrive, enregistrez une application OAuth dédiée auprès du fournisseur. Le bouton « Ouvrir [console du fournisseur] » permet d’enregistrer cette application. Après saisie des identifiants OAuth, du dossier et du mot de passe maître, le bouton « Autoriser et enregistrer » ouvre le navigateur système pour l’autorisation ; FluXlock vérifie les portées accordées. L'application génère automatiquement un mot de passe de configuration distinct du mot de passe maître, protégé dans le trousseau système. Les jetons sont conservés dans le profil chiffré privé.
+
+Si vous possédez déjà un profil Rclone chiffré, choisissez **Utiliser un profil Rclone existant** et sélectionnez son fichier, le nom de connexion et le préfixe. FluXlock conserve une copie chiffrée dédiée pour les renouvellements OAuth. Pour modifier les informations de connexion, utilisez l'assistant ou sélectionnez à nouveau votre profil. Pour Dropbox, choisissez une application App Folder ; pour SFTP, vérifiez la clé hôte. Les comptes commerciaux et la prise en charge mobile des connexions directes restent à qualifier.
+
+Si vous utilisiez un dossier monté, sélectionnez **Dossier local ou monté**. Ce mode convient notamment à un NAS SMB/NFS monté, ou au répertoire d'un client cloud déjà installé. Un montage n'est pas requis en mode direct.
+
+Depuis un nouveau coffre connecté au même dépôt, saisissez le mot de passe du coffre d'origine dans **Rechercher les archives d’un ancien coffre**. Le nom de l'archive est affiché seulement après validation cryptographique. Renseignez le mot de passe d’origine pour rapatrier l’archive et ses blocs éventuels, puis confirmez la restauration.
+
+### Import et récupération du coffre
+
+- Dans Mots de passe, choisissez l'import CSV ou JSON (Bitwarden, ou `export.data` extrait de 1PUX). Sélectionnez le fournisseur pour les formats CSV ambigus. Consultez le rapport avant de valider les lignes à ajouter, ignorer ou remplacer. Les OTP compatibles et les champs personnalisés représentables sont conservés ; les lignes et champs non compatibles sont signalés.
+- Pour conserver toutes les catégories de données FluXlock, créez une sauvegarde chiffrée `.svbackup`. L'export CSV des identifiants et des OTP liés est une option en clair nécessitant confirmation explicite et mot de passe maître ou biométrie. Le CLI utilise `csv export --confirm-plaintext`.
+- Dans Sauvegardes, la restauration propose un nouveau coffre indépendant (mode par défaut), une fusion, ou le remplacement du coffre actif. La fusion préserve les éléments existants et ignore les doublons exacts ; les incompatibilités sont indiquées dans le résultat. Le remplacement et la fusion créent une sauvegarde de sécurité préalable avec le mot de passe du coffre cible. Le coffre indépendant utilise le mot de passe de l'archive. Le CLI accepte `backup restore <archive> --merge` ou `backup restore <archive> --new-vault "Nom"`.
+- Les sauvegardes distantes quotidiennes et continues sont configurables dans l'espace Sauvegardes. La création d'une nouvelle archive nécessite l'accès aux clés du coffre ; la fermeture de l'application ou le verrouillage peut reporter une capture.
+
+Compatibilité des fournisseurs et limites détaillées : [formats d'échange et sauvegardes](fluxlock-roadmap/16-sources.md).
+
+
+### Dossiers et sous-dossiers
+
+L’onglet **Dossiers** affiche l’arborescence du coffre. Ouvrez un dossier pour voir ses sous-dossiers et ses fiches, tous types confondus. Le sélecteur de type permet de réduire cette liste. Les rubriques **Mots de passe**, **Fichiers**, **Notes**, **Clés cryptographiques**, **Codes 2FA**, **Cartes bancaires**, **Documents d’identité** et **Passkeys** continuent d’afficher toutes les fiches de leur type, quel que soit leur dossier.
+
+- Le dossier système **Par défaut** accueille automatiquement les nouvelles fiches et les anciennes fiches sans classement. Il est toujours présent et protégé contre la suppression et le renommage.
+- Cliquez sur **Nouveau dossier** et choisissez son parent. Pour déplacer une fiche, ouvrez le dossier ou **Toutes les fiches**, puis choisissez sa destination dans **Déplacer vers**. Un dossier peut être renommé ou déplacé ; déplacez ses fiches et sous-dossiers avant de le supprimer.
+- Les groupes des CSV KeePassXC, dossiers Bitwarden, groupements LastPass et coffres Proton Pass/1Password reconnus alimentent l’arborescence. Les exports structurés compatibles conservent aussi les dossiers vides avec leurs chemins. Les groupes vides absents d’un CSV ne peuvent pas être reconstruits.
+- Pour récupérer une base KeePass/KeePassXC, sélectionnez directement le fichier KDBX dans **Mots de passe → Importer des données**. Entrez le mot de passe de la base source et choisissez son fichier-clé si nécessaire, puis authentifiez-vous avec le mot de passe maître FluXlock. L’analyse présente les doublons et les fichiers compatibles. Les groupes de la base sont recréés dans Dossiers. L’export CSV de KeePassXC reste également disponible.
+- Les sauvegardes natives chiffrées, y compris les sauvegardes distantes, conservent la hiérarchie et les rattachements. En fusion, les chemins identiques sont réutilisés ; un doublon déjà classé conserve son dossier de destination. Le remplacement et la restauration indépendante reprennent la hiérarchie de l’archive.
+- La synchronisation de contenu entre appareils transporte désormais aussi l’arborescence des dossiers et le rattachement des fiches. Les autres appareils du même groupe doivent disposer de cette version de FluXlock. Les modifications concurrentes de dossiers utilisent le même mécanisme de conflits que les fiches. Une restauration native conserve également les dossiers.
+
+
+### Import direct des archives de fournisseurs
+
+Dans **Mots de passe → Importer des données**, choisissez un fichier KDBX, 1PUX, ZIP de Bitwarden/Dashlane/Proton Pass, PGP de Proton Pass, DASH, un dossier OPVault (ou son ZIP), ou un export CSV/JSON compatible. Pour Bitwarden JSON protégé par mot de passe, saisissez la passphrase de l’export. Pour un export lié au compte historique CBC/HMAC, la clé originale du compte (64 octets encodés en Base64) est nécessaire. Les versions liées au compte V2 et les exports sans clé disponible ne peuvent pas être déchiffrés. DASH prend en charge l’enveloppe authentifiée flexible v1, OPVault le profil `default`. Les fichiers binaires sont limités à 32 Mio et sont lus localement, avec des plafonds de décompression et de dérivation de clé. La lecture KDBX prend en charge les versions 3 et 4, le mot de passe et le fichier-clé, les groupes, les identifiants, OTP liés, notes et fichiers compatibles. Les fichiers KDBX sont classés dans leur groupe d’origine. Les fichiers ZIP externes sont enregistrés dans le dossier **Pièces jointes importées**, avec les noms et chemins fournis par l’archive.
+
+Pour les exports Proton Pass chiffrés, GnuPG doit être installé sur l’ordinateur. Saisissez la passphrase de l’export et le mot de passe du coffre FluXlock. Le flux JSON déchiffré reste en mémoire ; le fichier PGP chiffré est temporairement placé dans un répertoire privé. La lecture PGP n’est pas disponible sur mobile.
+
+Au moment de confirmer, les doublons des identifiants sont présélectionnés pour être ignorés. Les fichiers de contenu et de classement identiques sont dédupliqués. Le rapport distingue les fichiers importés, les fichiers en double, les erreurs et incompatibilités. Les dossiers vides présents dans les exports structurés sont conservés. Les pièces jointes sont des fiches Fichiers chiffrées. Quand une référence source identifie une fiche convertie de manière certaine, elles sont également visibles depuis le mot de passe ou la note. Un fichier sans référence certaine ou dont la fiche a été ignorée reste disponible dans Fichiers et le rapport le signale. Les historiques, certains types de fiches, les cartes et identités non converties, les passkeys non transférables, le KDB historique et XML restent des limites de compatibilité.
+
+Le CLI accepte aussi un objet JSON d’import avec archive_base64, source_password facultatif, keyfile_base64 facultatif, mode et entry_actions. Le mot de passe maître du coffre est fourni par le mécanisme habituel du CLI ; utilisez une entrée de commande adaptée pour éviter d’enregistrer des secrets en clair.

@@ -1,3 +1,4 @@
+import { translate } from "../lib/language"
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { copyVaultText } from '../lib/vault-clipboard'
 import { captureVaultContext } from '../lib/vault-context'
@@ -12,7 +13,7 @@ export function useClipboard(clearDelay = 30_000) {
   }, [])
   return useCallback(async (text: string, ensureAllowed?: () => void) => {
     const ensureView = () => {
-      if (!mounted.current) throw new Error('La vue à l’origine de la copie a été fermée.')
+      if (!mounted.current) throw new Error(translate("La vue à l’origine de la copie a été fermée."))
       ensureCurrent()
       ensureAllowed?.()
     }

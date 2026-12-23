@@ -1,0 +1,8 @@
+Synthetic public fixture files from sseemayer/keepass-rs, MIT license.
+Git tree 4abbda8b4c2610695b421f5101098000c1fd349f, tests/resources directory.
+Passwords are publicly documented synthetic demopass values. Files were verified against Git blob hashes:
+- test_db_kdbx3_with_attachments.kdbx bc09cd6668c74c4c19ca983824f37128fcac87dd
+- test_db_kdbx4_with_password_argon2id.kdbx c2a9bae77710a69d74050bb132045bfccbab30ab
+- test_db_kdbx41_features.kdbx e34f96be58fa5982793e841d52ab9f534a08303d
+- test_db_kdbx4_with_keyfile_v2.kdbx af0e93e927fa3f9f09b4efcf0f1b0eec983eb3fc
+- test_db_kdbx4_with_keyfile_v2.keyx 1a4f4b8bb0d473e50629429801dea502b08c5551

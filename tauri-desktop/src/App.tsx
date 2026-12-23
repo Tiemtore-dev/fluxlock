@@ -13,6 +13,7 @@ import RegisterPage from './pages/RegisterPage'
 import ResetVaultPage from './pages/ResetVaultPage'
 import DashboardPage from './pages/DashboardPage'
 import PasswordsPage from './pages/PasswordsPage'
+import FoldersPage from './pages/FoldersPage'
 import TotpPage from './pages/TotpPage'
 import CardsPage from './pages/CardsPage'
 import IdentitiesPage from './pages/IdentitiesPage'
@@ -100,6 +101,7 @@ function AppRoutes() {
         <>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/passwords" element={<PasswordsPage />} />
+          <Route path="/folders" element={<FoldersPage />} />
           <Route path="/totp" element={<TotpPage />} />
           <Route path="/cards" element={<CardsPage />} />
           <Route path="/identities" element={<IdentitiesPage />} />

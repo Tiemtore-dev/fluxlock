@@ -1,3 +1,4 @@
+import { translate, locale } from "../lib/language"
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
@@ -38,7 +39,7 @@ const fmtSize = (b: number) => {
 }
 
 const fmtDate = (d: string) =>
-  new Date(d).toLocaleDateString('fr-FR', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  new Date(d).toLocaleDateString(locale(), { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 const mimeIcon = (mime?: string) => {
   const s: React.CSSProperties = { width: 28, height: 28 }
@@ -108,18 +109,18 @@ const FilesPage = () => {
 
   const handleMutError = (label: string) => (e: unknown) => {
     console.error(`[FilesPage] ${label} error:`, e)
-    toast('Erreur : ' + String(e), 'error')
+    toast(translate("Erreur : ") + String(e), 'error')
     guardSession(e)
   }
 
   const createMut = useMutation({
     mutationFn: ({ path, name }: { path: string; name?: string }) => filesSvc.createFromPath(path, name),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['secureFiles'] }); closeUpload(); toast('Fichier chiffré et ajouté', 'success') },
-    onError: (e: Error) => { setUploadErr(String(e) || 'Erreur'); handleMutError('createFromPath')(e) },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['secureFiles'] }); closeUpload(); toast(translate("Fichier chiffré et ajouté"), 'success') },
+    onError: (e: Error) => { setUploadErr(String(e) || translate("Erreur")); handleMutError('createFromPath')(e) },
   })
   const deleteMut = useMutation({
     mutationFn: (id: number) => filesSvc.delete(id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['secureFiles'] }); toast('Fichier supprimé', 'success') },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['secureFiles'] }); toast(translate("Fichier supprimé"), 'success') },
     onError: handleMutError('delete'),
   })
 
@@ -141,14 +142,14 @@ const FilesPage = () => {
       setUploadErr('')
     } catch (e) {
       console.error('[FilesPage] file dialog error:', e)
-      setUploadErr('Erreur ouverture du sélecteur de fichier : ' + String(e))
+      setUploadErr(translate("Erreur ouverture du sélecteur de fichier : ") + String(e))
     }
   }
 
   const handleUpload = async () => {
     if (!selectedPath) return
     const ensureCurrent = captureVaultContext()
-    setUploading(true); setShowProgress(true); setProgress(0); setProgressMsg('Préparation du flux chiffré…'); setUploadErr('')
+    setUploading(true); setShowProgress(true); setProgress(0); setProgressMsg(translate("Préparation du flux chiffré…")); setUploadErr('')
     try {
       ensureCurrent()
       await createMut.mutateAsync({ path: selectedPath, name: selectedName || undefined })
@@ -158,24 +159,24 @@ const FilesPage = () => {
 
   const handleDownload = async (f: SecureFile) => {
     const ensureCurrent = captureVaultContext()
-    setShowProgress(true); setProgress(0); setProgressMsg('Préparation…')
+    setShowProgress(true); setProgress(0); setProgressMsg(translate("Préparation…"))
     try {
       if (hasAndroidStorage()) {
         const stagedPath = await filesSvc.decryptToPath(f.id)
         ensureCurrent()
         try {
           const destination = saveFileToPublic(stagedPath, f.filename, f.mime_type || 'application/octet-stream')
-          toast(`Fichier exporté dans ${destination}`, 'success')
+          toast(translate("Fichier exporté dans {0}", destination), 'success')
         } finally { await invoke('cleanup_decrypted_files') }
       } else {
         const destination = await save({ defaultPath: f.filename })
         ensureCurrent()
         if (!destination) return
         await filesSvc.decryptToPath(f.id, destination)
-        toast(`« ${f.filename} » exporté`, 'success')
+        toast(translate("« {0} » exporté", f.filename), 'success')
       }
     } catch (error) {
-      toast(`Export impossible. ${String(error)}`, 'error')
+      toast(translate("Export impossible. {0}", String(error)), 'error')
     } finally {
       setShowProgress(false)
     }
@@ -183,25 +184,25 @@ const FilesPage = () => {
   }
 
   return (
-    <WorkspacePage title="Fichiers chiffrés" description="Ajoutez des documents au coffre et exportez-les lorsque vous en avez besoin."
+    <WorkspacePage title={translate("Fichiers chiffrés")} description={translate("Ajoutez des documents au coffre et exportez-les lorsque vous en avez besoin.")}
       actions={<>
-        <Link to="/shares" className="workspace-link">Fichiers partagés</Link>
-        <Button icon={Upload} onClick={() => setShowUpload(true)} disabled={isReadonly}>Ajouter un fichier</Button>
+        <Link to="/shares" className="workspace-link">{translate("Fichiers partagés")}</Link>
+        <Button icon={Upload} onClick={() => setShowUpload(true)} disabled={isReadonly}>{translate("Ajouter un fichier")}</Button>
       </>}>
-      {isReadonly && <p role="status" className="workspace-error">Le coffre est en lecture seule. Les modifications sont désactivées.</p>}
+      {isReadonly && <p role="status" className="workspace-error">{translate("Le coffre est en lecture seule. Les modifications sont désactivées.")}</p>}
       {showProgress && <section className="workspace-panel workspace-stack" role="status">
         <div className="workspace-actions"><h2>{progressMsg}</h2><span className="workspace-label">{progress} %</span></div>
-        <progress value={progress} max={100} aria-label={progressMsg || 'Opération sur un fichier'} />
+        <progress value={progress} max={100} aria-label={progressMsg || translate("Opération sur un fichier")} />
       </section>}
       <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="file-list">
-        <h2 id="file-list">Documents du coffre</h2>
-        <SearchBar value={search} onChange={setSearch} placeholder="Rechercher un fichier…" />
-        {isLoading ? <p role="status" className="workspace-label"><Spinner size={18} /> Chargement…</p> :
+        <h2 id="file-list">{translate("Documents du coffre")}</h2>
+        <SearchBar value={search} onChange={setSearch} placeholder={translate("Rechercher un fichier…")} />
+        {isLoading ? <p role="status" className="workspace-label"><Spinner size={18} />{" " + translate("Chargement…")}</p> :
           isError ? <div className="workspace-stack">
-            <p role="alert" className="workspace-error">Impossible de charger les fichiers. {String(queryError)}</p>
-            <div><Button variant="secondary" onClick={() => void refetch()}>Réessayer</Button></div>
+            <p role="alert" className="workspace-error">{translate("Impossible de charger les fichiers.") + " "}{String(queryError)}</p>
+            <div><Button variant="secondary" onClick={() => void refetch()}>{translate("Réessayer")}</Button></div>
           </div> : filtered.length === 0 ? (
-          <p className="workspace-empty">{search ? 'Aucun fichier ne correspond à votre recherche.' : 'Ajoutez votre premier document pour le chiffrer.'}</p>
+          <p className="workspace-empty">{search ? translate("Aucun fichier ne correspond à votre recherche.") : translate("Ajoutez votre premier document pour le chiffrer.")}</p>
         ) : (
           <ul className="workspace-list">
             {filtered.map((file) => (
@@ -209,15 +210,15 @@ const FilesPage = () => {
                 <span className="workspace-icon" aria-hidden="true">{mimeIcon(file.mime_type)}</span>
                 <div className="workspace-row-copy">
                   <strong>{file.filename}</strong>
-                  {file.legacy_binding && <p>Ancien format : la liaison entre ce nom et son contenu n’est pas authentifiée. Vérifiez le document avant de le réimporter.</p>}
+                  {file.legacy_binding && <p>{translate("Ancien format : la liaison entre ce nom et son contenu n’est pas authentifiée. Vérifiez le document avant de le réimporter.")}</p>}
                   <span>{fmtSize(file.file_size)} · {fmtDate(file.created_at)}</span>
                 </div>
                 <div className="workspace-actions">
                   <Button variant="secondary" size="sm" icon={Download} onClick={() => void handleDownload(file)}
-                    aria-label={`Exporter ${file.filename}`}>Exporter</Button>
+                    aria-label={translate("Exporter {0}", file.filename)}>{translate("Exporter")}</Button>
                   <Button variant="ghost" size="sm" icon={Trash2} disabled={isReadonly}
-                    aria-label={`Supprimer ${file.filename}`}
-                    onClick={() => { if (confirm(`Supprimer « ${file.filename} » ?`)) deleteMut.mutate(file.id) }} />
+                    aria-label={translate("Supprimer {0}", file.filename)}
+                    onClick={() => { if (confirm(translate("Supprimer « {0} » ?", file.filename))) deleteMut.mutate(file.id) }} />
                 </div>
               </li>
             ))}
@@ -226,7 +227,7 @@ const FilesPage = () => {
       </section>
 
       {/* Upload modal */}
-      <Modal open={showUpload} onClose={closeUpload} title="Ajouter un fichier">
+      <Modal open={showUpload} onClose={closeUpload} title={translate("Ajouter un fichier")}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
           <button onClick={handleSelect} style={{
             width: '100%', padding: 'var(--space-6)', border: '1px solid var(--border-hover)', borderRadius: 'var(--radius-lg)',
@@ -234,8 +235,7 @@ const FilesPage = () => {
             cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 'var(--space-2)',
             transition: 'border-color var(--transition-fast)',
           }}>
-            <Upload size={18} /> Choisir un fichier
-          </button>
+            <Upload size={18} />{" " + translate("Choisir un fichier")}</button>
 
           {selectedName && (
             <div style={{ background: 'var(--bg-elevated)', borderRadius: 'var(--radius-md)', padding: 'var(--space-3)', display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
@@ -251,13 +251,11 @@ const FilesPage = () => {
             </div>
           )}
 
-          <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', fontFamily: 'var(--font-body)' }}>
-            Le document est chiffré dès son ajout au coffre.
-          </p>
+          <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', fontFamily: 'var(--font-body)' }}>{translate("Le document est chiffré dès son ajout au coffre.")}</p>
 
           <div style={{ display: 'flex', gap: 'var(--space-3)', paddingTop: 'var(--space-2)' }}>
-            <Button fullWidth onClick={handleUpload} loading={uploading} disabled={!selectedPath}>Chiffrer et ajouter</Button>
-            <Button fullWidth variant="secondary" onClick={closeUpload}>Annuler</Button>
+            <Button fullWidth onClick={handleUpload} loading={uploading} disabled={!selectedPath}>{translate("Chiffrer et ajouter")}</Button>
+            <Button fullWidth variant="secondary" onClick={closeUpload}>{translate("Annuler")}</Button>
           </div>
         </div>
       </Modal>

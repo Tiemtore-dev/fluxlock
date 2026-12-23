@@ -1795,7 +1795,7 @@ async fn configure_transfer_pair(
         tm.active_transfers.lock().await.insert(
             "synthetic-transfer".into(),
             TransferInfo {
-                transfer_id: "synthetic-transfer".into(),
+                peer_verifying_key: None,                transfer_id: "synthetic-transfer".into(),
                 state: TransferState::ConfirmingSafetyNumber,
                 connection_method: ConnectionMethod::MdnsLocal,
                 safety_number: Some("synthetic approval".into()),

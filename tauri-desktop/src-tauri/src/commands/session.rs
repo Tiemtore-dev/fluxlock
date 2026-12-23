@@ -37,6 +37,8 @@ pub(crate) async fn clear_transfer_state(state: &AppState) {
         manager.trust_store.lock().await.lock();
         manager.active_transfers.lock().await.clear();
         manager.active_sessions.lock().await.clear();
+        manager.pending_pairings.lock().await.clear();
+        *manager.visual.lock().await = Default::default();
         manager.active_connections.lock().await.clear();
         manager.transfer_roles.lock().await.clear();
         manager.pending_items.lock().await.clear();

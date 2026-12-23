@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
-export async function toolbarPopup(context, worker, page) {
+export async function toolbarPopup(context, worker, page, reuse = false) {
   const cdp = await context.newCDPSession(page)
   const existing = await worker.evaluate(() => chrome.runtime.getContexts({ contextTypes: ['POPUP'] }))
-  if (existing.length) {
+  if (existing.length && !reuse) {
     const targets = await cdp.send('Target.getTargets')
     for (const popup of existing) {
       const target = targets.targetInfos.find((t) => t.url === popup.documentUrl)
       if (target) await cdp.send('Target.closeTarget', { targetId: target.targetId })
     }
   }
-  await page.bringToFront()
-  await worker.evaluate(async () => { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); await chrome.action.openPopup({ windowId: tab.windowId }) })
+  if (!reuse || !existing.length) {
+    await page.bringToFront()
+    await worker.evaluate(async (url) => { const tab = (await chrome.tabs.query({active: true})).find(item => item.url === url); if (!tab) throw new Error('Test tab not found'); await chrome.action.openPopup({ windowId: tab.windowId }) },page.url())
+  }
   const contexts = await worker.evaluate(() => chrome.runtime.getContexts({ contextTypes: ['POPUP'] }))
   assert.equal(contexts.length, 1)
   const targets = await cdp.send('Target.getTargets')

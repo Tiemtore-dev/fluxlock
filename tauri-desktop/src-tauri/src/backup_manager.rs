@@ -147,40 +147,7 @@ pub async fn create_backup_for_vault(
     let staging =
         crate::sensitive_temp::SensitiveDir::new_in(backup_dir).map_err(|e| e.to_string())?;
     let snapshot = staging.path().join("snapshot.db");
-    let raw_snapshot = snapshot.to_str().ok_or("Chemin de sauvegarde invalide")?;
-    let path = match raw_snapshot.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with(r"UNC\") && rest.as_bytes().get(1) == Some(&b':') => rest,
-        _ => raw_snapshot,
-    };
-    sqlx::query("VACUUM INTO ?")
-        .bind(path)
-        .execute(&database.pool)
-        .await
-        .map_err(|e| format!("Capture SQLite impossible: {e}"))?;
-    let staged = crate::database::Database::new(&snapshot)
-        .await
-        .map_err(|e| e.to_string())?;
-    let validated = async {
-    let invalid_paths:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM secure_files WHERE id<1 OR length(CAST(file_path AS BLOB))>131072)").fetch_one(&staged.pool).await.map_err(|e|e.to_string())?;
-    if invalid_paths{return Err("Références de fichiers invalides".into());}
-    let mut after=0i64;
-    loop {
-        let rows:Vec<(i64,String)>=sqlx::query_as("SELECT id,file_path FROM secure_files WHERE id>? ORDER BY id LIMIT 256").bind(after).fetch_all(&staged.pool).await.map_err(|e|e.to_string())?;
-        if rows.is_empty(){break;}
-        for (id,path) in rows {
-            after=id;
-            let canonical=std::path::Path::new(&path).canonicalize().map_err(|_|"Un fichier référencé par le coffre est absent ; sauvegarde annulée")?;
-            let root=files_dir.canonicalize().map_err(|_|"Dossier des fichiers absent")?;
-            if canonical.parent()!=Some(root.as_path()) || !canonical.is_file(){return Err("Référence de fichier hors du coffre ; sauvegarde annulée".into());}
-        }
-    }
-    let file_count = crate::backup_stream::file_count(files_dir)?;
-    let password_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM passwords")
-        .fetch_one(&staged.pool).await.map_err(|e| e.to_string())?;
-    Ok::<_, String>((password_count, file_count))
-    }.await;
-    staged.pool.close().await;
-    let (password_count, file_count) = validated?;
+    let (password_count,file_count)=capture_snapshot(database,files_dir,&snapshot).await?;
     let metadata = BackupMetadata {
         version: env!("CARGO_PKG_VERSION").into(),
         created_at: Utc::now().to_rfc3339(),
@@ -215,6 +182,44 @@ pub async fn create_backup_for_vault(
     debug_log!("📊 {} fichiers sauvegardés", file_count);
 
     Ok(backup_path)
+}
+
+/// Captures the same validated SQLite snapshot for both archive formats.
+pub(crate) async fn capture_snapshot(database:&crate::database::Database,files_dir:&Path,snapshot:&Path)->Result<(i64,usize),String>{
+    let raw_snapshot = snapshot.to_str().ok_or("Chemin de sauvegarde invalide")?;
+    let path = match raw_snapshot.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") && rest.as_bytes().get(1) == Some(&b':') => rest,
+        _ => raw_snapshot,
+    };
+    sqlx::query("VACUUM INTO ?")
+        .bind(path)
+        .execute(&database.pool)
+        .await
+        .map_err(|e| format!("Capture SQLite impossible: {e}"))?;
+    let staged = crate::database::Database::new(&snapshot)
+        .await
+        .map_err(|e| e.to_string())?;
+    let validated = async {
+    let invalid_paths:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM secure_files WHERE id<1 OR length(CAST(file_path AS BLOB))>131072)").fetch_one(&staged.pool).await.map_err(|e|e.to_string())?;
+    if invalid_paths{return Err("Références de fichiers invalides".into());}
+    let mut after=0i64;
+    loop {
+        let rows:Vec<(i64,String)>=sqlx::query_as("SELECT id,file_path FROM secure_files WHERE id>? ORDER BY id LIMIT 256").bind(after).fetch_all(&staged.pool).await.map_err(|e|e.to_string())?;
+        if rows.is_empty(){break;}
+        for (id,path) in rows {
+            after=id;
+            let canonical=std::path::Path::new(&path).canonicalize().map_err(|_|"Un fichier référencé par le coffre est absent ; sauvegarde annulée")?;
+            let root=files_dir.canonicalize().map_err(|_|"Dossier des fichiers absent")?;
+            if canonical.parent()!=Some(root.as_path()) || !canonical.is_file(){return Err("Référence de fichier hors du coffre ; sauvegarde annulée".into());}
+        }
+    }
+    let file_count = crate::backup_stream::file_count(files_dir)?;
+    let password_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM passwords")
+        .fetch_one(&staged.pool).await.map_err(|e| e.to_string())?;
+    Ok::<_, String>((password_count, file_count))
+    }.await;
+    staged.pool.close().await;
+    validated
 }
 
 #[cfg(test)]
@@ -399,6 +404,47 @@ async fn rename_restore_path(from: &Path, to: &Path) -> std::io::Result<()> {
     result
 }
 
+// The database rename is the commit point. Until then the old database remains
+// intact and the old files are retained in a durable recovery directory.
+fn sync_directory(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    fs::File::open(path).and_then(|dir| dir.sync_all()).map_err(|e| e.to_string())?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+pub(crate) fn recover_restore(target_db: &Path, target_files: &Path) -> Result<(), String> {
+    let parent = target_db.parent().ok_or("Répertoire du coffre invalide")?;
+    let pending = parent.join(".restore-pending");
+    if !pending.try_exists().map_err(|e| e.to_string())? { return Ok(()); }
+    let marker = fs::read_to_string(pending.join("previous-files-present")).map_err(|e| e.to_string())?;
+    if !matches!(marker.as_str(), "yes" | "no") { return Err("Journal de restauration invalide".into()); }
+    let old = pending.join("previous-files");
+    let staged = pending.join("files");
+    if pending.join("staged.db").exists() {
+        // Roll back before the database commit, including repeated recovery.
+        if old.exists() || marker == "no" {
+            if target_files.exists() && !staged.exists() {
+                fs::rename(target_files, &staged).map_err(|e| e.to_string())?;
+            }
+            if old.exists() {
+                fs::rename(&old, target_files).map_err(|e| e.to_string())?;
+            }
+        }
+    } else if !target_db.is_file() || !target_files.is_dir() {
+        return Err("Restauration interrompue : données à récupérer dans le journal".into());
+    }
+    sync_directory(parent)?;
+    sync_directory(&pending)?;
+    // Remove the active recovery marker atomically before cleaning old data.
+    let garbage = parent.join(format!(".restore-clean-{}", uuid::Uuid::new_v4()));
+    fs::rename(&pending, &garbage).map_err(|e| e.to_string())?;
+    sync_directory(parent)?;
+    if let Err(error) = fs::remove_dir_all(&garbage) { debug_log!("Nettoyage de restauration différé : {error}"); }
+    Ok(())
+}
+
 /// Restaure un backup du coffre-fort
 pub async fn restore_backup(
     backup_path: &Path,
@@ -416,6 +462,35 @@ pub async fn restore_backup(
     .await
 }
 
+/// An authenticated archive can still have been created by another party who
+/// chose its password. Never run triggers supplied by an imported database.
+async fn sanitize_restore_schema(db: &crate::database::Database) -> Result<(), String> {
+    let invalid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='main' AND type IN ('view','virtual','shadow'))")
+        .fetch_one(&db.pool).await.map_err(|e| e.to_string())?;
+    if invalid { return Err("Schéma de sauvegarde incompatible".into()); }
+    let triggers: Vec<(String, String)> = sqlx::query_as("SELECT name,tbl_name FROM sqlite_schema WHERE type='trigger'")
+        .fetch_all(&db.pool).await.map_err(|e| e.to_string())?;
+    let mut allowed = std::collections::HashMap::new();
+    for (table, _) in crate::sync_journal::TABLES.iter().chain(std::iter::once(&("vault_folders", &[] as &[&str]))) {
+        for event in ["INSERT", "UPDATE", "DELETE"] {
+            allowed.insert(format!("sync_{table}_{event}_v1"), *table);
+        }
+    }
+    for table in ["users", "passwords", "secure_files", "secure_keys", "file_shares", "payment_cards", "identity_documents", "passkeys", "totp_entries", "autofill_profiles", "secure_notes", "vault_folders", "imported_attachment_links", "sharing_identities"] {
+        for event in ["INSERT", "UPDATE", "DELETE"] {
+            allowed.insert(format!("remote_backup_revision_{table}_{event}"), table);
+        }
+    }
+    let mut tx = db.pool.begin().await.map_err(|e| e.to_string())?;
+    for (name, table) in triggers {
+        if allowed.get(&name).copied() != Some(table.as_str()) { return Err("Déclencheur SQLite non reconnu dans la sauvegarde".into()); }
+        // Identifier is selected from the fixed allowlist above. Regenerated by
+        // Database::initialize or by the remote scheduler on first use.
+        sqlx::query(&format!("DROP TRIGGER {name}")).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
 pub(crate) async fn restore_backup_prepared<
     F: FnOnce(&crate::secure_key::SecureKey) -> Result<(), String> + Send,
 >(
@@ -430,12 +505,17 @@ pub(crate) async fn restore_backup_prepared<
     let parent = target_db_path
         .parent()
         .ok_or("Répertoire du coffre invalide")?;
+    recover_restore(target_db_path, target_files_dir)?;
     let workspace =
         crate::sensitive_temp::SensitiveDir::new_in(parent).map_err(|e| e.to_string())?;
     let staged_db = workspace.path().join("staged.db");
     let staged_files = workspace.path().join("files");
     fs::create_dir(&staged_files).map_err(|e| e.to_string())?;
-    let metadata = if crate::backup_stream::is_stream(backup_path)? {
+    let metadata = if crate::remote_sync::incremental::is_incremental(backup_path)? {
+        crate::remote_sync::incremental::extract(backup_path, master_password, &staged_db, &staged_files)?
+    } else if crate::remote_sync::envelope::is_remote(backup_path)? {
+        crate::remote_sync::envelope::extract(backup_path, master_password, &staged_db, &staged_files)?
+    } else if crate::backup_stream::is_stream(backup_path)? {
         crate::backup_stream::extract(backup_path, master_password, &staged_db, &staged_files)?
     } else {
         crate::backup_legacy::extract(backup_path, master_password, &staged_db, &staged_files)?
@@ -450,6 +530,7 @@ pub(crate) async fn restore_backup_prepared<
     if integrity != "ok" || db.get_vault_owner().await.map_err(|e| e.to_string())?.is_none() {
         return Err("Base de données de sauvegarde invalide".into());
     }
+    sanitize_restore_schema(&db).await?;
     db.initialize().await.map_err(|e| e.to_string())?;
     let owner = db.get_vault_owner().await.map_err(|e| e.to_string())?.ok_or("Compte absent")?;
     let has_notes: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM secure_notes)").fetch_one(&db.pool).await.map_err(|e| e.to_string())?;
@@ -469,6 +550,9 @@ pub(crate) async fn restore_backup_prepared<
     crate::card_store::validate_restored(&db,&key,owner.id).await?;
     crate::profile_store::validate_restored(&db,&key,owner.id).await?;
     crate::key_store::validate_restored(&db,&key,owner.id).await?;
+    crate::folder_store::validate_restored(&db, &key, owner.id).await?;
+    crate::imported_attachments::all(&db,&key,owner.id).await?;
+    crate::identity_sharing::validate_restored(&db,&key,owner.id).await?;
     let broken_relations = sqlx::query("PRAGMA foreign_key_check").fetch_optional(&db.pool).await.map_err(|e| e.to_string())?;
     if broken_relations.is_some() { return Err("Relations invalides dans la sauvegarde".into()); }
     let invalid_paths:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM secure_files WHERE id<1 OR length(CAST(file_path AS BLOB))>131072)").fetch_one(&db.pool).await.map_err(|e|e.to_string())?;
@@ -493,6 +577,8 @@ pub(crate) async fn restore_backup_prepared<
     }
     sqlx::query("UPDATE sync_control SET applying=0 WHERE id=1").execute(&db.pool).await.map_err(|e|e.to_string())?;
     sqlx::query("UPDATE sync_schema SET instance_id=? WHERE id=1").bind(uuid::Uuid::new_v4().to_string()).execute(&db.pool).await.map_err(|e|e.to_string())?;
+    sqlx::query("DROP TABLE IF EXISTS remote_backup_config").execute(&db.pool).await.map_err(|e|e.to_string())?;
+    sqlx::query("DROP TABLE IF EXISTS remote_backup_profiles").execute(&db.pool).await.map_err(|e|e.to_string())?;
     sqlx::query("DELETE FROM sync_progress").execute(&db.pool).await.map_err(|e|e.to_string())?;
     sqlx::query("UPDATE sync_content_peers SET enabled=0").execute(&db.pool).await.map_err(|e|e.to_string())?;
     Ok::<_, String>(key)
@@ -502,37 +588,47 @@ pub(crate) async fn restore_backup_prepared<
     prepare(&restored_key)?;
     drop(restored_key);
 
-    let previous_files = workspace.path().join("previous-files");
     let had_files = target_files_dir.exists();
-    if had_files {
-        rename_restore_path(target_files_dir, &previous_files)
-            .await
-            .map_err(|e| format!("Impossible de déplacer les fichiers du coffre actuel : {e}"))?;
+    let marker = workspace.path().join("previous-files-present");
+    fs::write(&marker, if had_files { "yes" } else { "no" }).map_err(|e| e.to_string())?;
+    fs::File::open(&marker).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
+    fs::File::open(&staged_db).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(&staged_files).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        fs::File::open(entry.path()).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
     }
-    let publication = match rename_restore_path(&staged_files, target_files_dir).await {
-        Ok(()) => match rename_restore_path(&staged_db, target_db_path).await {
-            Ok(()) => return Ok(metadata),
-            Err(error) => {
-                let _ = rename_restore_path(target_files_dir, &staged_files).await;
-                format!("Impossible de publier la base restaurée : {error}")
-            }
-        },
-        Err(error) => format!("Impossible de publier les fichiers restaurés : {error}"),
-    };
-    if had_files {
-        if let Err(error) = rename_restore_path(&previous_files, target_files_dir).await {
-            let recovery_dir = workspace.keep().join("previous-files");
-            return Err(format!(
-                "{publication}. Impossible de remettre les fichiers du coffre actuel ({error}). +Ils sont conservés dans {}",
-                recovery_dir.display()
-            ));
+    sync_directory(&staged_files)?;
+    sync_directory(workspace.path())?;
+    let pending = parent.join(".restore-pending");
+    fs::rename(workspace.path(), &pending).map_err(|e| e.to_string())?;
+    // The workspace is now managed by recovery, including after cancellation.
+    drop(workspace.keep());
+    sync_directory(parent)?;
+    let publication = async {
+        if had_files {
+            rename_restore_path(target_files_dir, &pending.join("previous-files")).await.map_err(|e| e.to_string())?;
+            sync_directory(parent)?;
+            sync_directory(&pending)?;
         }
-    }
-    Err(publication)
+        rename_restore_path(&pending.join("files"), target_files_dir).await.map_err(|e| e.to_string())?;
+        sync_directory(parent)?;
+        sync_directory(&pending)?;
+        rename_restore_path(&pending.join("staged.db"), target_db_path).await.map_err(|e| format!("Impossible de publier la base restaurée : {e}"))?;
+        sync_directory(parent)?;
+        sync_directory(&pending)?;
+        Ok::<(), String>(())
+    }.await;
+    let committed = !pending.join("staged.db").exists();
+    recover_restore(target_db_path, target_files_dir)?;
+    if !committed { publication?; }
+    Ok(metadata)
 }
 
 /// Lit les métadonnées d'un fichier backup sans le déchiffrer complètement
 pub fn read_backup_metadata(backup_path: &Path) -> Result<BackupMetadata, String> {
+    if crate::remote_sync::envelope::is_remote(backup_path)? {
+        return crate::remote_sync::envelope::preview(backup_path);
+    }
     if crate::backup_stream::is_stream(backup_path)? {
         return crate::backup_stream::metadata(backup_path);
     }
@@ -734,6 +830,44 @@ mod tests {
             ".document.enc.metadata",
         ] {
             assert!(!is_legacy_file_metadata(name));
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_schema_rejects_unknown_triggers_and_rebuilds_known_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::database::Database::new(&dir.path().join("sv.db")).await.unwrap();
+        db.initialize().await.unwrap();
+        sqlx::query("CREATE TRIGGER hostile AFTER INSERT ON passwords BEGIN DELETE FROM passwords; END").execute(&db.pool).await.unwrap();
+        assert!(sanitize_restore_schema(&db).await.is_err());
+        sqlx::query("DROP TRIGGER hostile").execute(&db.pool).await.unwrap();
+        sanitize_restore_schema(&db).await.unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE type='trigger'").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(count,0);
+        db.initialize().await.unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE type='trigger'").fetch_one(&db.pool).await.unwrap();
+        assert!(count>0);
+    }
+
+    #[test]
+    fn interrupted_publication_recovers_files_before_and_after_commit() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("sv.db");
+        let files = root.path().join("files");
+        let pending = root.path().join(".restore-pending");
+        for committed in [false, true] {
+            fs::write(&db, if committed { b"new" } else { b"old" }).unwrap();
+            fs::create_dir(&files).unwrap();
+            fs::write(files.join("new.enc"), b"new").unwrap();
+            fs::create_dir_all(pending.join("previous-files")).unwrap();
+            fs::write(pending.join("previous-files/old.enc"), b"old").unwrap();
+            fs::write(pending.join("previous-files-present"), b"yes").unwrap();
+            if !committed { fs::write(pending.join("staged.db"), b"new").unwrap(); }
+            recover_restore(&db, &files).unwrap();
+            assert_eq!(files.join("new.enc").exists(), committed);
+            assert_eq!(files.join("old.enc").exists(), !committed);
+            assert!(!pending.exists());
+            fs::remove_dir_all(&files).unwrap();
         }
     }
 

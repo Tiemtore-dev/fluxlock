@@ -111,6 +111,9 @@ pub(super) async fn commit(
     }
     let root = crate::password_store::migrate(db, key, user).await?;
     if selection == "create" {
+        if !prepare(db,key,user,origin,username).await?.is_empty() {
+            return Err("Un identifiant existe déjà pour ce compte et ce site. Choisissez la fiche à mettre à jour.".into());
+        }
         if Instant::now() >= expires {
             return Err("Enregistrement expiré".into());
         }
@@ -182,13 +185,8 @@ pub(super) async fn commit(
     if locked || Instant::now() >= expires {
         return Err("Compte bloqué ou autorisation expirée".into());
     }
-    let encrypted =
-        crate::password_store::binding(&row, &root)?.encrypt(password, "password", key)?;
-    let changed = sqlx::query("UPDATE passwords SET password=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=? AND crypto_id=?")
-        .bind(encrypted).bind(row.id).bind(user).bind(&row.crypto_id).execute(&mut *transaction).await.map_err(|_| "Enregistrement impossible")?;
-    if changed.rows_affected() != 1 || Instant::now() >= expires {
-        return Err("La fiche a changé ou la demande a expiré".into());
-    }
+    crate::password_store::replace_password_in(&mut transaction,&row,&root,password,key).await?;
+    if Instant::now() >= expires { return Err("La demande a expiré".into()); }
     transaction
         .commit()
         .await

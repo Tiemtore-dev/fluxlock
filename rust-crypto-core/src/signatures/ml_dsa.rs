@@ -51,7 +51,8 @@ impl MlDsaKeyPair {
 
     /// Signe un message avec ML-DSA-65
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
-        let sig = self.key().sign(message);
+        let sig = self.key().try_sign(message)
+            .map_err(|_| CryptoError::SignatureError("ML-DSA signing failed".into()))?;
         Ok(sig.to_bytes().to_vec())
     }
 

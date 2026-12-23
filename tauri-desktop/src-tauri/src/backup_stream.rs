@@ -212,7 +212,7 @@ fn write_entry(
     }
     Ok(())
 }
-fn stored_file(entry: &fs::DirEntry) -> Result<bool, String> {
+pub(crate) fn stored_file(entry: &fs::DirEntry) -> Result<bool, String> {
     let name = entry.file_name();
     let name = name.to_str().ok_or_else(invalid)?;
     if name.starts_with('.') || super::backup_manager::is_legacy_file_metadata(name) {

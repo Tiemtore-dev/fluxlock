@@ -768,6 +768,9 @@ impl Database {
         crate::card_store::initialize_schema(&self.pool).await?;
         crate::profile_store::initialize_schema(&self.pool).await?;
         crate::key_store::initialize_schema(&self.pool).await?;
+        crate::folder_store::initialize(&self.pool).await?;
+        crate::imported_attachments::initialize(&self.pool).await?;
+        crate::identity_sharing::initialize(&self.pool).await?;
         crate::sync_journal::initialize(&self.pool).await?;
         Ok(())
     }
@@ -780,6 +783,7 @@ impl Database {
         password_hash: &str,
         crypto_salt: &str,
     ) -> Result<i64, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query(
             "INSERT INTO users (username, email, password_hash, crypto_salt) \
              SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)",
@@ -788,7 +792,7 @@ impl Database {
         .bind(email)
         .bind(password_hash)
         .bind(crypto_salt)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
         if result.rows_affected() != 1 {
@@ -796,7 +800,10 @@ impl Database {
                 "Un compte existe déjà sur cet appareil".into(),
             ));
         }
-        Ok(result.last_insert_rowid())
+        let id = result.last_insert_rowid();
+        crate::folder_store::create_default(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(id)
     }
 
     pub async fn get_vault_owner(&self) -> Result<Option<User>, sqlx::Error> {

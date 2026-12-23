@@ -158,6 +158,39 @@ pub async fn migrate_in(
         .map_err(sql)?;
     Ok(root)
 }
+pub fn stamp(row: &PaymentCard) -> [u8;32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"fluxlock/autofill/card/v1\0");
+    hash.update(row.id.to_be_bytes());
+    hash.update(row.user_id.to_be_bytes());
+    // Consent applies to the entire selected snapshot, including its label and
+    // holder. Hash ciphertexts without decrypting additional private fields.
+    for field in [
+        row.crypto_id.as_deref(),
+        Some(row.title.as_str()),
+        Some(row.cardholder_name.as_str()),
+        Some(row.card_number.as_str()),
+        Some(row.brand.as_str()),
+        Some(row.last4.as_str()),
+        Some(row.exp_month.as_str()),
+        Some(row.exp_year.as_str()),
+        Some(row.cvv.as_str()),
+        row.notes.as_deref(),
+        Some(row.created_at.as_str()),
+        Some(row.updated_at.as_str()),
+    ] {
+        match field {
+            Some(value) => {
+                hash.update([1]);
+                hash.update((value.len() as u64).to_be_bytes());
+                hash.update(value.as_bytes());
+            }
+            None => hash.update([0]),
+        }
+    }
+    hash.finalize().into()
+}
 pub fn binding<'a>(row: &'a PaymentCard, root: &'a str) -> Result<Binding<'a>, String> {
     Ok(Binding {
         vault: root,

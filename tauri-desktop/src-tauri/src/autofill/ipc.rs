@@ -103,22 +103,38 @@ pub(super) async fn connection<R: tauri::Runtime, S: AsyncRead + AsyncWrite + Un
     let connection_id = token();
     let result=async {
         let _life=state.auth_lifecycle.write().await;
-        let vault=selected(&state).await?;
+        let vault=match selected(&state).await {
+            Ok(vault) => vault,
+            Err(error) => {
+                let refusal=seal(&mut channel,serde_json::json!({"state":"error","code":"vault_unavailable","fingerprint":fingerprint}),true)?;
+                drop(_life);
+                bounded_write(&mut stream,&refusal.frame).await?;
+                return Err(error);
+            }
+        };
         let paired=state.autofill.is_paired(&peer,&vault).await;
         let biometric_available=paired && state.data_dir.lock().await.as_ref()
             .is_some_and(|dir| crate::biometric::browser_biometric_enrolled(dir));
         let mut request_id=None;
         if !paired{
             let pairing=state.autofill.pairing.lock().await;
-            if !pairing.as_ref().is_some_and(|(v,until)|v==&vault&&Instant::now()<*until){return Err("Ouvrez l’appairage dans les paramètres FluXlock".into());}
+            if !pairing.as_ref().is_some_and(|(v,until)|v==&vault&&Instant::now()<*until){
+                // The authenticated transport can explain a missing pairing
+                // without disclosing accounts or weakening either confirmation.
+                drop(pairing);
+                let refusal=seal(&mut channel,serde_json::json!({"state":"error","code":"pairing_required","fingerprint":fingerprint}),true)?;
+                drop(_life);
+                bounded_write(&mut stream,&refusal.frame).await?;
+                return Err("Ouvrez l’appairage dans les paramètres FluXlock".into());
+            }
             drop(pairing);
             let mut pending=state.autofill.pending.lock().await;
             if pending.is_some(){return Err("Une demande est déjà ouverte".into());}
             let id=token();let window=format!("autofill-auth-{}",&id[..16]);
-            *pending=Some(Pending{id:id.clone(),connection:connection_id.clone(),peer:peer.clone(),vault_id:vault,window:window.clone(),browser_name:"Navigateur".into(),auth_error:None,expires:Instant::now()+Duration::from_secs(60),target:None,fingerprint:fingerprint.clone(),browser_confirmed:false,native_confirmed:false,accepted:false,verifying:false,authenticated:false,key:None,user:0,candidates:Vec::new(),card_mode:false,card_candidates:Vec::new(),totp_mode:false,profile_mode:false,profile_candidates:Vec::new(),extension_save_review:false,save_payload:None,save_candidates:Vec::new(),saved_done:false,passkey_request:None,passkey_result:None,passkey_registration:None});
+            *pending=Some(Pending{id:id.clone(),connection:connection_id.clone(),peer:peer.clone(),vault_id:vault,window:window.clone(),browser_name:"Navigateur".into(),auth_error:None,expires:Instant::now()+Duration::from_secs(60),target:None,fingerprint:fingerprint.clone(),preselected_login:None,history_mode:false,browser_confirmed:false,native_confirmed:false,accepted:false,verifying:false,authenticated:false,key:None,user:0,candidates:Vec::new(),card_mode:false,card_candidates:Vec::new(),totp_mode:false,profile_mode:false,profile_candidates:Vec::new(),extension_save_review:false,save_payload:None,save_candidates:Vec::new(),saved_done:false,passkey_request:None,passkey_result:None,passkey_registration:None});
             request_id=Some(id.clone());drop(pending);show_prompt(&app,&window,&id)?;
         }
-        let welcome=seal(&mut channel,serde_json::json!({"state":if paired{"connected"}else{"pairing"},"biometric_available":biometric_available,"fingerprint":fingerprint,"request_id":request_id,"capabilities":["save_review_v1","save_review_v2","biometric_v1","browser_info_v1","totp_v1","card_copy_v1","profiles_v1","related_origins_v1"]}),false)?;
+        let welcome=seal(&mut channel,serde_json::json!({"state":if paired{"connected"}else{"pairing"},"biometric_available":biometric_available,"fingerprint":fingerprint,"request_id":request_id,"capabilities":["save_review_v1","save_review_v2","biometric_v1","browser_info_v1","totp_v1","card_copy_v1","profiles_v1","related_origins_v1","page_passkey_v1","login_hints_v1","form_mapping_v1","local_history_v1"]}),false)?;
         drop(_life);bounded_write(&mut stream,&welcome.frame).await?;
         let mut calls=0;
         let started=Instant::now();
@@ -158,9 +174,16 @@ pub async fn boot(app: tauri::AppHandle) {
     if let Ok(Some(identity)) = identity::load(false).await {
         *state.autofill.identity.lock().await = Some(identity);
         let _ = super::host_relay::ensure_installed(None);
-        let _ = start_listener(app.clone()).await;
     }
     loop {
+        // The webview initializes the catalog on startup. Wait for that before
+        // accepting relay connections, while still running the expiry supervisor.
+        if !state.autofill.listening.load(Ordering::SeqCst)
+            && state.vault_catalog.lock().await.is_some()
+            && state.autofill.identity.lock().await.is_some()
+        {
+            let _ = start_listener(app.clone()).await;
+        }
         tokio::time::sleep(Duration::from_secs(1)).await;
         let (window, locked) = supervisor_tick(&state).await;
         if let Some(window) = window {

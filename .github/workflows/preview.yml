@@ -85,7 +85,7 @@ jobs:
         run: |
           python_bin="${{ runner.os == 'Windows' && 'python' || 'python3' }}"
           "$python_bin" ../scripts/personnel-package.py prepare --target "${{ matrix.target }}" \
-            --output "$RUNNER_TEMP/personnel-package" --test-build
+            --output "$RUNNER_TEMP/personnel-package" --rclone --test-build
           npm run tauri -- build --debug --ci --target ${{ matrix.target }} \
             --bundles ${{ matrix.bundle }} --no-sign \
             --config "$RUNNER_TEMP/personnel-package/tauri.personnel.json" -- --locked

@@ -9,6 +9,7 @@ macro_rules! debug_log {
 
 mod backup_legacy;
 mod backup_manager;
+mod backup_merge;
 mod backup_stream;
 mod biometric;
 mod card_store;
@@ -21,6 +22,10 @@ pub mod crypto;
 pub mod database;
 pub(crate) mod file_catalog;
 mod filesystem_monitor;
+mod folder_store;
+mod identity_sharing;
+mod selective_sharing;
+mod imported_attachments;
 mod hidden_storage;
 pub(crate) mod identity_store;
 mod key_store;
@@ -37,8 +42,10 @@ mod signed_log;
 #[cfg(desktop)]
 mod ssh_agent;
 pub(crate) mod sync_blobs;
+pub(crate) mod remote_sync;
 pub(crate) mod sync_activity;
 pub(crate) mod sync_commands;
+pub(crate) mod sync_group;
 pub(crate) mod sync_journal;
 pub(crate) mod sync_portable;
 mod threat_reactor;
@@ -579,6 +586,13 @@ pub fn run() {
                     delete_passkey_entry,
                     transfer::vault_sync::get_vault_sync_status,
                     sync_commands::content_sync_status,
+                    remote_sync::commands::remote_sync_configure,
+                    remote_sync::commands::remote_sync_cancel,
+                    remote_sync::commands::remote_sync_disable,
+                    remote_sync::commands::remote_sync_status,
+                    remote_sync::commands::remote_sync_run,
+                    remote_sync::commands::remote_backup_list,
+                    remote_sync::commands::remote_backup_import,
                     sync_commands::content_sync_activity,
                     sync_commands::configure_content_peer,
                     sync_commands::trigger_content_sync,
@@ -605,6 +619,16 @@ pub fn run() {
                     cleanup_decrypted_files,
                     delete_secure_file,
                     share_file,
+                    identity_sharing::sharing_identities,
+                    identity_sharing::sharing_identity_action,
+                    identity_sharing::export_sharing_card,
+                    identity_sharing::read_sharing_card,
+                    identity_sharing::create_identity_share,
+                    identity_sharing::list_selective_share_items,
+                    identity_sharing::create_selective_share,
+                    identity_sharing::import_selective_share,
+                    identity_sharing::inspect_identity_share,
+                    identity_sharing::decrypt_identity_share,
                     get_user_shares,
                     revoke_share,
                     create_secure_key,
@@ -650,7 +674,10 @@ pub fn run() {
                     // Vault reset command
                     reset_vault_completely,
                     // CSV import/export commands
+                    folder_store::list_vault_folders,
+                    folder_store::change_vault_folder,
                     import_passwords_csv,
+                    import_vault_archive,
                     export_passwords_csv,
                     // Signed log commands
                     verify_log_integrity,
@@ -666,9 +693,8 @@ pub fn run() {
                     transfer::commands::transfer_connect,
                     transfer::commands::transfer_confirm_and_execute,
                     transfer::commands::transfer_scan_local_network,
-                    transfer::commands::transfer_get_trusted_peers,
-                    transfer::commands::transfer_revoke_trust,
-                    transfer::commands::transfer_add_trusted_peer,
+                    sync_group::commands::group_status,
+                    sync_group::commands::group_action,
                     transfer::commands::transfer_get_status,
                     transfer::commands::transfer_cancel,
                     transfer::commands::transfer_set_visibility,
@@ -679,6 +705,14 @@ pub fn run() {
                     transfer::commands::transfer_remove_sync_device,
                     transfer::commands::transfer_start_sync_pairing,
                     transfer::commands::transfer_join_sync_pairing,
+                    transfer::pairing::transfer_confirm_pairing,
+            transfer::visual::commands::qr_offer,
+            transfer::visual::commands::qr_camera_begin,
+            transfer::visual::commands::qr_camera_stop,
+            transfer::visual::commands::qr_decode_frame,
+            transfer::visual::commands::qr_connect_transfer,
+            transfer::visual::commands::qr_join_pairing,
+            transfer::visual::commands::qr_group_code,
                 ]);
             move |invoke| {
                 if !autofill::command_allowed(
@@ -694,10 +728,13 @@ pub fn run() {
             }
         })
         .setup(|_app| {
+            #[cfg(target_os = "linux")]
+            transfer::visual::linux::install(_app.handle()).map_err(std::io::Error::other)?;
             #[cfg(desktop)]
             tauri::async_runtime::spawn(autofill::boot(_app.handle().clone()));
             #[cfg(desktop)]
             tauri::async_runtime::spawn(cli::boot(_app.handle().clone()));
+            tauri::async_runtime::spawn(remote_sync::commands::boot(_app.handle().clone()));
             debug_log!("🔐 SecureVault démarré");
             #[cfg(debug_assertions)]
             debug_log!("📁 Répertoire de données: {:?}", _app.path().app_data_dir());

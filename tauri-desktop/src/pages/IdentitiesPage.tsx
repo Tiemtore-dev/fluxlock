@@ -1,3 +1,4 @@
+import { translate } from "../lib/language"
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Edit2, Trash2, ShieldCheck, Eye, EyeOff, Copy, MapPin } from 'lucide-react'
@@ -183,9 +184,9 @@ export default function IdentitiesPage() {
       setNationality('')
       setBirthDate('')
       setNotes('')
-      toast('Document d’identité chiffré et enregistré', 'success')
+      toast(translate("Document d’identité chiffré et enregistré"), 'success')
     },
-    onError: (err) => toast('Erreur : ' + String(err), 'error'),
+    onError: (err) => toast(translate("Erreur : ") + String(err), 'error'),
   })
 
   const deleteMut = useMutation({
@@ -193,9 +194,9 @@ export default function IdentitiesPage() {
     onSuccess: (_result, id) => {
       reveals.hide(id)
       queryClient.invalidateQueries({ queryKey: ['identity-documents'] })
-      toast('Document supprimé', 'success')
+      toast(translate("Document supprimé"), 'success')
     },
-    onError: (err) => toast('Erreur : ' + String(err), 'error'),
+    onError: (err) => toast(translate("Erreur : ") + String(err), 'error'),
   })
 
   const saveProfileMut = useMutation({
@@ -219,25 +220,25 @@ export default function IdentitiesPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['autofill-profiles'] })
       closeProfileModal()
-      toast(editingProfile ? 'Profil d’adresse mis à jour' : 'Profil d’adresse chiffré enregistré', 'success')
+      toast(editingProfile ? translate("Profil d’adresse mis à jour") : translate("Profil d’adresse chiffré enregistré"), 'success')
     },
-    onError: (err) => toast('Erreur : ' + String(err), 'error'),
+    onError: (err) => toast(translate("Erreur : ") + String(err), 'error'),
   })
 
   const deleteProfileMut = useMutation({
     mutationFn: (id: number) => autofillProfiles.delete(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['autofill-profiles'] })
-      toast('Profil d’adresse supprimé', 'success')
+      toast(translate("Profil d’adresse supprimé"), 'success')
     },
-    onError: (err) => toast('Erreur : ' + String(err), 'error'),
+    onError: (err) => toast(translate("Erreur : ") + String(err), 'error'),
   })
 
   const toggleNumber = async (doc: IdentityDocument) => {
     try {
       await reveals.toggle(doc.id, () => identityDocuments.decryptNumber(doc.id))
     } catch {
-      toast('Impossible de révéler le numéro du document.', 'error')
+      toast(translate("Impossible de révéler le numéro du document."), 'error')
     }
   }
 
@@ -256,9 +257,9 @@ export default function IdentitiesPage() {
       setSdJwtExpiresAt(Date.now() + 60_000)
       setClaimDocument(null)
       setSelectedClaims([])
-      toast('Attestation déclarative générée', 'success')
+      toast(translate("Attestation déclarative générée"), 'success')
     } catch {
-      if (active()) setAttestationError('Impossible de générer l’attestation. Vérifiez les attributs et le coffre.')
+      if (active()) setAttestationError(translate("Impossible de générer l’attestation. Vérifiez les attributs et le coffre."))
     } finally {
       if (active()) setIssuing(false)
     }
@@ -274,28 +275,23 @@ export default function IdentitiesPage() {
 
   return (
     <WorkspacePage
-      title="Documents d’identité"
-      description="Conservez vos documents, attestations déclaratives et profils d’adresses pour le remplissage navigateur."
+      title={translate("Documents d’identité")}
+      description={translate("Conservez vos documents, attestations déclaratives et profils d’adresses pour le remplissage navigateur.")}
       actions={
         <>
-          <Button variant="secondary" icon={MapPin} onClick={openCreateProfile}>
-            Nouveau profil d’adresse
-          </Button>
-          <Button icon={Plus} onClick={() => setShowModal(true)}>
-            Nouveau document
-          </Button>
+          <Button variant="secondary" icon={MapPin} onClick={openCreateProfile}>{translate("Nouveau profil d’adresse")}</Button>
+          <Button icon={Plus} onClick={() => setShowModal(true)}>{translate("Nouveau document")}</Button>
         </>
       }
     >
       <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="identities-list">
-        <h2 id="identities-list">Pièces d’identité</h2>
-        <SearchBar value={search} onChange={setSearch} placeholder="Rechercher un document ou un profil d’adresse…" />
+        <h2 id="identities-list">{translate("Pièces d’identité")}</h2>
+        <SearchBar value={search} onChange={setSearch} placeholder={translate("Rechercher un document ou un profil d’adresse…")} />
         {isLoading ? (
           <p role="status" className="workspace-label">
-            <Spinner size={18} /> Chargement…
-          </p>
+            <Spinner size={18} />{" " + translate("Chargement…")}</p>
         ) : filtered.length === 0 ? (
-          <p className="workspace-empty">Aucun document d’identité enregistré.</p>
+          <p className="workspace-empty">{translate("Aucun document d’identité enregistré.")}</p>
         ) : (
           <ul className="workspace-list">
             {filtered.map((doc) => {
@@ -306,16 +302,15 @@ export default function IdentitiesPage() {
                   <div className="workspace-row-copy">
                     <strong>{doc.title}</strong>
                     <span>
-                      <Badge>{DOC_TYPES[doc.doc_type] || doc.doc_type}</Badge> · {doc.full_name}
+                      <Badge>{translate(DOC_TYPES[doc.doc_type] || doc.doc_type)}</Badge> · {doc.full_name}
                       {doc.nationality ? ` (${doc.nationality})` : ''}
                     </span>
-                    <span className="font-mono">
-                      N° : {num ?? '••••••••••••'} {doc.expiry_date ? `· Exp. ${doc.expiry_date}` : ''}
+                    <span className="font-mono">{translate("N° :") + " "}{num ?? '••••••••••••'} {doc.expiry_date ? `· Exp. ${doc.expiry_date}` : ''}
                     </span>
                   </div>
                   <div className="workspace-actions">
                     <Button variant="secondary" size="sm" icon={open ? EyeOff : Eye} onClick={() => void toggleNumber(doc)}>
-                      {open ? 'Masquer N°' : 'Révéler N°'}
+                      {open ? translate("Masquer N°") : translate("Révéler N°")}
                     </Button>
                     <Button
                       variant="secondary"
@@ -325,16 +320,14 @@ export default function IdentitiesPage() {
                         closeAttestation()
                         setClaimDocument(doc)
                       }}
-                    >
-                      Attestation déclarative
-                    </Button>
+                    >{translate("Attestation déclarative")}</Button>
                     <Button
                       variant="ghost"
                       size="sm"
                       icon={Trash2}
-                      aria-label={`Supprimer ${doc.title}`}
+                      aria-label={translate("Supprimer {0}", doc.title)}
                       onClick={() => {
-                        if (confirm(`Supprimer « ${doc.title} » ?`)) deleteMut.mutate(doc.id)
+                        if (confirm(translate("Supprimer « {0} » ?", doc.title))) deleteMut.mutate(doc.id)
                       }}
                     />
                   </div>
@@ -347,20 +340,15 @@ export default function IdentitiesPage() {
 
       <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="autofill-profiles-list">
         <div className="workspace-actions justify-between">
-          <h2 id="autofill-profiles-list">Profils d’adresses et remplissage web</h2>
-          <Button variant="secondary" size="sm" icon={Plus} onClick={openCreateProfile}>
-            Ajouter une adresse
-          </Button>
+          <h2 id="autofill-profiles-list">{translate("Profils d’adresses et remplissage web")}</h2>
+          <Button variant="secondary" size="sm" icon={Plus} onClick={openCreateProfile}>{translate("Ajouter une adresse")}</Button>
         </div>
-        <p className="workspace-label">
-          Gardez vos coordonnées dans le coffre et choisissez un profil depuis l’extension pour remplir une adresse de livraison ou de facturation.
-        </p>
+        <p className="workspace-label">{translate("Gardez vos coordonnées dans le coffre et choisissez un profil depuis l’extension pour remplir une adresse de livraison ou de facturation.")}</p>
         {profilesLoading ? (
           <p role="status" className="workspace-label">
-            <Spinner size={18} /> Chargement des profils…
-          </p>
+            <Spinner size={18} />{" " + translate("Chargement des profils…")}</p>
         ) : filteredProfiles.length === 0 ? (
-          <p className="workspace-empty">Aucun profil d’adresse enregistré pour le remplissage automatique.</p>
+          <p className="workspace-empty">{translate("Aucun profil d’adresse enregistré pour le remplissage automatique.")}</p>
         ) : (
           <ul className="workspace-list">
             {filteredProfiles.map((prof) => {
@@ -378,16 +366,14 @@ export default function IdentitiesPage() {
                     {contactLine && <span>{contactLine}</span>}
                   </div>
                   <div className="workspace-actions">
-                    <Button variant="secondary" size="sm" icon={Edit2} onClick={() => openEditProfile(prof)} aria-label={`Modifier ${prof.title}`}>
-                      Modifier
-                    </Button>
+                    <Button variant="secondary" size="sm" icon={Edit2} onClick={() => openEditProfile(prof)} aria-label={translate("Modifier {0}", prof.title)}>{translate("Modifier")}</Button>
                     <Button
                       variant="ghost"
                       size="sm"
                       icon={Trash2}
-                      aria-label={`Supprimer ${prof.title}`}
+                      aria-label={translate("Supprimer {0}", prof.title)}
                       onClick={() => {
-                        if (confirm(`Supprimer le profil « ${prof.title} » ?`)) deleteProfileMut.mutate(prof.id)
+                        if (confirm(translate("Supprimer le profil « {0} » ?", prof.title))) deleteProfileMut.mutate(prof.id)
                       }}
                     />
                   </div>
@@ -398,7 +384,7 @@ export default function IdentitiesPage() {
         )}
       </section>
 
-      <Modal open={showModal} onClose={() => { if (!createMut.isPending) closeEditor() }} title="Nouveau document d’identité">
+      <Modal open={showModal} onClose={() => { if (!createMut.isPending) closeEditor() }} title={translate("Nouveau document d’identité")}>
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -406,41 +392,35 @@ export default function IdentitiesPage() {
           }}
           className="flex flex-col gap-4"
         >
-          <label className="workspace-field">
-            Type de document
-            <select value={docType} onChange={(e) => setDocType(e.target.value)}>
+          <label className="workspace-field">{translate("Type de document")}<select value={docType} onChange={(e) => setDocType(e.target.value)}>
               {Object.entries(DOC_TYPES).map(([k, label]) => (
                 <option key={k} value={k}>
-                  {label}
+                  {translate(label)}
                 </option>
               ))}
             </select>
           </label>
-          <Input label="Titre" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Ex: Passeport Français" required />
-          <Input label="Nom complet du titulaire" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Marie Curie" required />
-          <Input label="Numéro du document" value={documentNumber} onChange={(e) => setDocumentNumber(e.target.value)} placeholder="24FR998877" required />
+          <Input label={translate("Titre")} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={translate("Ex: Passeport Français")} required />
+          <Input label={translate("Nom complet du titulaire")} value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Marie Curie" required />
+          <Input label={translate("Numéro du document")} value={documentNumber} onChange={(e) => setDocumentNumber(e.target.value)} placeholder="24FR998877" required />
           <div className="form-pair">
-            <Input label="Nationalité" value={nationality} onChange={(e) => setNationality(e.target.value)} placeholder="FRA" />
-            <Input label="Date de naissance" value={birthDate} onChange={(e) => setBirthDate(e.target.value)} placeholder="1990-05-14" />
+            <Input label={translate("Nationalité")} value={nationality} onChange={(e) => setNationality(e.target.value)} placeholder="FRA" />
+            <Input label={translate("Date de naissance")} value={birthDate} onChange={(e) => setBirthDate(e.target.value)} placeholder="1990-05-14" />
           </div>
           <div className="form-pair">
-            <Input label="Date d’émission" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} placeholder="2024-01-10" />
-            <Input label="Date d’expiration" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} placeholder="2034-01-10" />
+            <Input label={translate("Date d’émission")} value={issueDate} onChange={(e) => setIssueDate(e.target.value)} placeholder="2024-01-10" />
+            <Input label={translate("Date d’expiration")} value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} placeholder="2034-01-10" />
           </div>
-          <Input label="Autorité émettrice" value={issuingAuthority} onChange={(e) => setIssuingAuthority(e.target.value)} placeholder="Préfecture de Paris" />
-          <Input label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes additionnelles…" />
+          <Input label={translate("Autorité émettrice")} value={issuingAuthority} onChange={(e) => setIssuingAuthority(e.target.value)} placeholder={translate("Préfecture de Paris")} />
+          <Input label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={translate("Notes additionnelles…")} />
           <div className="flex gap-3 pt-2">
-            <Button type="submit" fullWidth loading={createMut.isPending}>
-              Enregistrer
-            </Button>
-            <Button type="button" variant="secondary" fullWidth disabled={createMut.isPending} onClick={closeEditor}>
-              Annuler
-            </Button>
+            <Button type="submit" fullWidth loading={createMut.isPending}>{translate("Enregistrer")}</Button>
+            <Button type="button" variant="secondary" fullWidth disabled={createMut.isPending} onClick={closeEditor}>{translate("Annuler")}</Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={showProfileModal} onClose={closeProfileModal} title={editingProfile ? 'Modifier le profil d’adresse' : 'Nouveau profil d’adresse'}>
+      <Modal open={showProfileModal} onClose={closeProfileModal} title={editingProfile ? translate("Modifier le profil d’adresse") : translate("Nouveau profil d’adresse")}>
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -448,37 +428,35 @@ export default function IdentitiesPage() {
           }}
           className="flex flex-col gap-4"
         >
-          <Input label="Titre du profil" value={profTitle} onChange={(e) => setProfTitle(e.target.value)} placeholder="Ex: Domicile, Bureau…" required />
+          <Input label={translate("Titre du profil")} value={profTitle} onChange={(e) => setProfTitle(e.target.value)} placeholder={translate("Ex: Domicile, Bureau…")} required />
           <div className="form-pair">
-            <Input label="Prénom" value={givenName} onChange={(e) => setGivenName(e.target.value)} placeholder="Marie" />
-            <Input label="Nom de famille" value={familyName} onChange={(e) => setFamilyName(e.target.value)} placeholder="Curie" />
+            <Input label={translate("Prénom")} value={givenName} onChange={(e) => setGivenName(e.target.value)} placeholder="Marie" />
+            <Input label={translate("Nom de famille")} value={familyName} onChange={(e) => setFamilyName(e.target.value)} placeholder="Curie" />
           </div>
-          <Input label="Organisation / Société" value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="Institut du Radium" />
+          <Input label={translate("Organisation / Société")} value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder={translate("Institut du Radium")} />
           <div className="form-pair">
             <Input label="Email" type="email" value={profEmail} onChange={(e) => setProfEmail(e.target.value)} placeholder="marie@example.com" />
-            <Input label="Téléphone" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+33 6 12 34 56 78" />
+            <Input label={translate("Téléphone")} type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+33 6 12 34 56 78" />
           </div>
-          <Input label="Adresse (numéro et rue)" value={streetAddress} onChange={(e) => setStreetAddress(e.target.value)} placeholder="1 rue Pierre et Marie Curie" />
+          <Input label={translate("Adresse (numéro et rue)")} value={streetAddress} onChange={(e) => setStreetAddress(e.target.value)} placeholder="1 rue Pierre et Marie Curie" />
           <div className="form-pair">
-            <Input label="Code postal" value={postalCode} onChange={(e) => setPostalCode(e.target.value)} placeholder="75005" />
-            <Input label="Ville" value={city} onChange={(e) => setCity(e.target.value)} placeholder="Paris" />
+            <Input label={translate("Code postal")} value={postalCode} onChange={(e) => setPostalCode(e.target.value)} placeholder="75005" />
+            <Input label={translate("Ville")} value={city} onChange={(e) => setCity(e.target.value)} placeholder="Paris" />
           </div>
           <div className="form-pair">
-            <Input label="Région / Département" value={region} onChange={(e) => setRegion(e.target.value)} placeholder="Île-de-France" />
-            <Input label="Pays (code ISO ou nom)" value={country} onChange={(e) => setCountry(e.target.value)} placeholder="FR" />
+            <Input label={translate("Région / Département")} value={region} onChange={(e) => setRegion(e.target.value)} placeholder="Île-de-France" />
+            <Input label={translate("Pays (code ISO ou nom)")} value={country} onChange={(e) => setCountry(e.target.value)} placeholder="FR" />
           </div>
           <div className="flex gap-3 pt-2">
             <Button type="submit" fullWidth loading={saveProfileMut.isPending}>
-              {editingProfile ? 'Mettre à jour' : 'Enregistrer'}
+              {editingProfile ? translate("Mettre à jour") : translate("Enregistrer")}
             </Button>
-            <Button type="button" variant="secondary" fullWidth onClick={closeProfileModal}>
-              Annuler
-            </Button>
+            <Button type="button" variant="secondary" fullWidth onClick={closeProfileModal}>{translate("Annuler")}</Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={!!claimDocument} onClose={closeAttestation} title="Choisir les attributs à divulguer">
+      <Modal open={!!claimDocument} onClose={closeAttestation} title={translate("Choisir les attributs à divulguer")}>
         {claimDocument && (
           <form
             className="workspace-stack"
@@ -487,9 +465,9 @@ export default function IdentitiesPage() {
               void issueSelectiveDisclosure()
             }}
           >
-            <p>Cette attestation est autoémise à partir de vos saisies. Elle ne certifie ni votre identité ni l’exactitude du document.</p>
+            <p>{translate("Cette attestation est autoémise à partir de vos saisies. Elle ne certifie ni votre identité ni l’exactitude du document.")}</p>
             <fieldset className="workspace-stack" disabled={issuing}>
-              <legend>Attributs à inclure pour « {claimDocument.title} »</legend>
+              <legend>{translate("Attributs à inclure pour « {0} »", claimDocument.title)}</legend>
               {ATTESTATION_CLAIMS.map(([name, label]) => (
                 <label key={name}>
                   <input
@@ -500,7 +478,7 @@ export default function IdentitiesPage() {
                       setSelectedClaims((previous) => (event.target.checked ? [...previous, name] : previous.filter((entry) => entry !== name)))
                     }
                   />{' '}
-                  {label}
+                  {translate(label)}
                 </label>
               ))}
             </fieldset>
@@ -510,23 +488,17 @@ export default function IdentitiesPage() {
               </p>
             )}
             <div className="workspace-actions">
-              <Button type="submit" disabled={!selectedClaims.length || issuing} loading={issuing}>
-                Générer l’attestation
-              </Button>
-              <Button type="button" variant="secondary" onClick={closeAttestation}>
-                Annuler
-              </Button>
+              <Button type="submit" disabled={!selectedClaims.length || issuing} loading={issuing}>{translate("Générer l’attestation")}</Button>
+              <Button type="button" variant="secondary" onClick={closeAttestation}>{translate("Annuler")}</Button>
             </div>
           </form>
         )}
       </Modal>
 
-      <Modal open={!!sdJwtResult} onClose={closeAttestation} title="Attestation déclarative SD-JWT">
+      <Modal open={!!sdJwtResult} onClose={closeAttestation} title={translate("Attestation déclarative SD-JWT")}>
         {sdJwtResult && (
           <div className="workspace-stack">
-            <p className="text-sm">
-              Jeton autoémis, signé par une clé éphémère locale. La signature protège les attributs choisis ; elle n’apporte aucune certification d’identité par une autorité. Ce résultat sera masqué après 60 secondes.
-            </p>
+            <p className="text-sm">{translate("Jeton autoémis, signé par une clé éphémère locale. La signature protège les attributs choisis ; elle n’apporte aucune certification d’identité par une autorité. Ce résultat sera masqué après 60 secondes.")}</p>
             <code className="p-3 rounded-lg bg-input border border-bd text-xs break-all block">{sdJwtResult.compact_sd_jwt}</code>
             <Button
               icon={Copy}
@@ -537,14 +509,12 @@ export default function IdentitiesPage() {
                 }
                 try {
                   await copy(sdJwtResult.compact_sd_jwt)
-                  toast('Attestation copiée. Effacement automatique tenté dans 30 s.', 'success')
+                  toast(translate("Attestation copiée. Effacement automatique tenté dans 30 s."), 'success')
                 } catch {
-                  toast('La copie a échoué.', 'error')
+                  toast(translate("La copie a échoué."), 'error')
                 }
               }}
-            >
-              Copier l’attestation SD-JWT
-            </Button>
+            >{translate("Copier l’attestation SD-JWT")}</Button>
           </div>
         )}
       </Modal>

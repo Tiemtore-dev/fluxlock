@@ -1,3 +1,4 @@
+import { translate } from "./language"
 /**
  * Android updater bridge — appelle AppUpdater.kt (window.AndroidUpdater).
  *
@@ -53,11 +54,11 @@ window.__updaterResolve = (id, payload) => {
 
 export function androidCheckForUpdate(): Promise<AndroidUpdateInfo> {
   return new Promise((resolve, reject) => {
-    if (!window.AndroidUpdater) return reject(new Error('Updater Android indisponible'))
+    if (!window.AndroidUpdater) return reject(new Error(translate("Updater Android indisponible")))
     const id = `upd_${++callbackCounter}`
     const timer = setTimeout(() => {
       pending.delete(id)
-      reject(new Error('Délai dépassé'))
+      reject(new Error(translate("Délai dépassé")))
     }, 30_000)
     pending.set(id, (payload) => {
       clearTimeout(timer)

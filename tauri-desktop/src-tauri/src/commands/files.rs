@@ -550,6 +550,7 @@ pub(crate) async fn get_secure_files_service(state: &crate::AppState,
     let encryption_key = crate::get_or_fetch_vault_key(&state, user_id).await?;
 
     // Déchiffrer les noms de fichiers
+    let links = crate::imported_attachments::all(db, &encryption_key, user_id).await?;
     let mut decrypted_files = Vec::new();
     for mut file in files {
         let metadata=crate::file_catalog::read_metadata(&file,&encryption_key)?;
@@ -557,6 +558,7 @@ pub(crate) async fn get_secure_files_service(state: &crate::AppState,
         file.filename=metadata.filename;
         let mut value=serde_json::to_value(file).map_err(|_|"Métadonnées de document invalides")?;
         value["legacy_binding"]=legacy.into();
+        value["attachment_owners"]=serde_json::json!(links.iter().filter(|(id,_)| *id==value["id"].as_i64().unwrap_or_default()).map(|(_,owner)|serde_json::json!({"kind":owner.0,"id":owner.1})).collect::<Vec<_>>());
         decrypted_files.push(value);
     }
 

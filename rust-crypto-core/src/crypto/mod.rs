@@ -36,3 +36,5 @@ pub use kem::{
 // ═══ Exports legacy v1 ═══
 pub use aes_gcm::{AesGcmCipher, encrypt_aes_gcm, decrypt_aes_gcm};
 pub use chacha::{ChaCha20Cipher, encrypt_chacha20, decrypt_chacha20};
+
+pub mod xwing;

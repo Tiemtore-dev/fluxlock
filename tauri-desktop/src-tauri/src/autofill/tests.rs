@@ -227,7 +227,11 @@ async fn real_pq_ipc_authenticates_the_profile_but_never_releases_accounts_befor
                 "totp_v1",
                 "card_copy_v1",
                 "profiles_v1",
-                "related_origins_v1"
+                "related_origins_v1",
+                "page_passkey_v1",
+                "login_hints_v1",
+                "form_mapping_v1",
+                "local_history_v1"
             ])
         );
         assert_eq!(welcome["fingerprint"], fingerprint);
@@ -251,7 +255,7 @@ async fn real_pq_ipc_authenticates_the_profile_but_never_releases_accounts_befor
 }
 
 #[tokio::test]
-async fn same_x25519_key_with_an_unpaired_mldsa_identity_is_rejected_by_real_ipc() {
+async fn same_x25519_key_with_an_unpaired_mldsa_identity_receives_only_an_encrypted_pairing_refusal() {
     let f = fixture().await;
     let state = f.app.state::<AppState>();
     state.autofill.pending.lock().await.take();
@@ -268,12 +272,19 @@ async fn same_x25519_key_with_an_unpaired_mldsa_identity_is_rejected_by_real_ipc
         let second = wire_read(&mut client_stream).await.unwrap();
         client.read_message(&second, &mut []).unwrap();
         let n = client.write_message(&[], &mut out).unwrap();
+        let fingerprint = fluxlock_autofill_protocol::fingerprint(client.get_handshake_hash());
         wire_send(&mut client_stream, &out[..n]).await;
+        let mut channel = client.into_transport_mode().unwrap();
+        let refusal = wire_read(&mut client_stream).await.unwrap();
+        let refusal = fluxlock_autofill_protocol::decrypt(&mut channel, &refusal).unwrap();
+        let refusal: serde_json::Value = serde_json::from_slice(&refusal).unwrap();
+        assert_eq!(refusal, serde_json::json!({"state":"error","code":"pairing_required","fingerprint":fingerprint}));
         assert!(wire_read(&mut client_stream).await.is_err());
     };
     let (result, ()) = tokio::join!(server, client);
     assert!(result.is_err());
     assert!(state.autofill.pending.lock().await.is_none());
+    assert!(!state.autofill.busy.load(Ordering::SeqCst));
 }
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -366,6 +377,8 @@ async fn fixture() -> Fixture {
         expires: Instant::now() + Duration::from_secs(30),
         target: Some(target.clone()),
         fingerprint: String::new(),
+        preselected_login: None,
+        history_mode: false,
         browser_confirmed: false,
         native_confirmed: false,
         accepted: true,
@@ -1051,36 +1064,38 @@ async fn save_updates_only_the_explicit_duplicate_and_preserves_every_other_fiel
     assert!(state.autofill.pending.lock().await.is_none());
 }
 #[tokio::test]
-async fn save_explicit_creation_does_not_replace_an_existing_same_account() {
-    let f = fixture().await;
-    prepare_save_fixture(&f, false).await;
-    let state = f.app.state::<AppState>();
-    commands::commit_save_inner(&state, &f.request, "autofill-auth-test", "create")
-        .await
-        .unwrap();
-    assert_eq!(
-        inspect_saved_password(&f, 1).await.1,
-        "SELECTED_SECRET_1976"
-    );
-    let id = {
-        let db = state.db.lock().await;
-        let rows = db.as_ref().unwrap().get_passwords(1).await.unwrap();
-        assert_eq!(rows.len(), 4);
-        rows.iter().map(|r| r.id).max().unwrap()
+async fn save_creation_rejects_an_existing_same_account_and_creates_a_new_account() {
+    let existing = fixture().await;
+    prepare_save_fixture(&existing, false).await;
+    let state = existing.app.state::<AppState>();
+    assert!(commands::commit_save_inner(&state,&existing.request,"autofill-auth-test","create").await.is_err());
+    assert_eq!(inspect_saved_password(&existing,1).await.1,"SELECTED_SECRET_1976");
+    {
+        let db=state.db.lock().await;
+        assert_eq!(db.as_ref().unwrap().get_passwords(1).await.unwrap().len(),3);
+    }
+
+    let f=fixture().await;
+    prepare_save_fixture(&f,false).await;
+    let state=f.app.state::<AppState>();
+    {
+        let mut pending=state.autofill.pending.lock().await;
+        let p=pending.as_mut().unwrap();
+        p.save_payload.as_mut().unwrap().0="new@example.test".into();
+        p.save_candidates.clear();
+    }
+    commands::commit_save_inner(&state,&f.request,"autofill-auth-test","create").await.unwrap();
+    assert_eq!(inspect_saved_password(&f,1).await.1,"SELECTED_SECRET_1976");
+    let id={
+        let db=state.db.lock().await;
+        let rows=db.as_ref().unwrap().get_passwords(1).await.unwrap();
+        assert_eq!(rows.len(),4);
+        rows.iter().map(|r|r.id).max().unwrap()
     };
-    let (row, clear) = inspect_saved_password(&f, id).await;
-    assert_eq!(clear, "SYNTHETIC_NEW_SAVE");
+    let (row,clear)=inspect_saved_password(&f,id).await;
+    assert_eq!(clear,"SYNTHETIC_NEW_SAVE");
     assert!(row.crypto_id.is_some());
     assert!(!row.password.contains("SYNTHETIC_NEW_SAVE"));
-    assert!(state
-        .autofill
-        .pending
-        .lock()
-        .await
-        .as_ref()
-        .unwrap()
-        .key
-        .is_none());
 }
 #[tokio::test]
 async fn save_changed_record_forged_choice_expiry_and_account_lock_fail_without_writing() {
@@ -1512,7 +1527,13 @@ async fn totp_continuity_and_standalone_totp_fill_bind_to_origin_without_retaini
     .await
     .is_err());
 
-    // Same origin/tab consumes 6-digit RFC 6238 code without unlocking the vault again
+    let mut wrong_document = f.target.clone();
+    wrong_document.document_id = "another-document".into();
+    let wrong_status = call(&f, serde_json::json!({"op":"totp_status","target":wrong_document}), &mut client, &mut server).await.unwrap();
+    assert_eq!(wrong_status["available"], false);
+    assert!(call(&f, serde_json::json!({"op":"consume_totp_continuity","target":wrong_document,"copy_only":false}), &mut client, &mut server).await.is_err());
+
+    // Same authenticated document consumes a short-lived RFC 6238 code.
     let ok_status = call(
         &f,
         serde_json::json!({"op":"totp_status","target":f.target}),
@@ -1523,31 +1544,13 @@ async fn totp_continuity_and_standalone_totp_fill_bind_to_origin_without_retaini
     .unwrap();
     assert_eq!(ok_status["available"], true);
 
-    let totp = call(
-        &f,
-        serde_json::json!({"op":"consume_totp_continuity","target":f.target,"copy_only":false}),
-        &mut client,
-        &mut server,
-    )
-    .await
-    .unwrap();
-    assert_eq!(totp["state"], "fill_totp_once");
-    assert_eq!(totp["code"].as_str().unwrap().len(), 6);
-    assert!(totp["code"].as_str().unwrap().chars().all(|c| c.is_ascii_digit()));
+    for copy_only in [false, true] {
+        assert!(call(&f, serde_json::json!({"op":"consume_totp_continuity","target":f.target,"copy_only":copy_only}), &mut client, &mut server).await.is_err());
+    }
+    // The association must not expose a code or keep its seed after login.
+    assert!(state.autofill.pending.lock().await.is_none());
+    assert!(state.vault_session.lock().await.is_none());
 
-    // Blind copy writes only to concealed clipboard and never includes code in IPC frame
-    clipboard::clear_owned();
-    let copied = call(
-        &f,
-        serde_json::json!({"op":"consume_totp_continuity","target":f.target,"copy_only":true}),
-        &mut client,
-        &mut server,
-    )
-    .await
-    .unwrap();
-    assert_eq!(copied["state"], "totp_copied");
-    assert!(copied.get("code").is_none());
-    assert_eq!(clipboard::test_snapshot().unwrap().len(), 6);
 }
 
 #[tokio::test]
@@ -1604,6 +1607,10 @@ async fn blind_card_copy_lease_never_exposes_pan_or_cvv_to_extension_and_wipes_o
     );
     assert!(state.autofill.pending.lock().await.is_none());
     assert!(state.vault_session.lock().await.is_none());
+
+    let mut wrong_document = f.target.clone();
+    wrong_document.document_id = "another-payment-document".into();
+    assert!(call(&f, serde_json::json!({"op":"copy_card_field","lease_id":lease_id,"target":wrong_document,"field":"number"}), &mut client, &mut server).await.is_err());
 
     let copied_pan = call(
         &f,

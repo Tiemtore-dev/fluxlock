@@ -123,7 +123,7 @@ jobs:
         run: |
           python_bin="${{ runner.os == 'Windows' && 'python' || 'python3' }}"
           "$python_bin" scripts/personnel-package.py prepare --target "${{ matrix.target }}" \
-            --output "$RUNNER_TEMP/personnel-package"
+            --output "$RUNNER_TEMP/personnel-package" --rclone
 
       - name: Decode Tauri Private Key
         shell: python

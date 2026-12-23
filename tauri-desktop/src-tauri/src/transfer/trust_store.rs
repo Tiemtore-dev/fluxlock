@@ -109,6 +109,7 @@ pub struct TrustStore {
     sync_enabled: bool,
     /// Appareils autorisés pour la synchronisation
     sync_devices: Vec<SyncDevice>,
+    group_cache: std::sync::Mutex<Option<(Vec<u8>, std::sync::Arc<crate::sync_group::Authority>)>>,
 }
 
 impl TrustStore {
@@ -127,6 +128,7 @@ impl TrustStore {
             device_keypair: None,
             sync_enabled: false,
             sync_devices: Vec::new(),
+            group_cache: Default::default(),
         })
     }
 
@@ -149,6 +151,7 @@ impl TrustStore {
         self.peers.clear();
         self.revoked_peers.clear();
         self.sync_devices.clear();
+        if let Ok(mut cache) = self.group_cache.lock() { *cache = None; }
     }
 
     fn unlock_inner(&mut self, vault_key: &SecureKey) -> Result<(), String> {
@@ -515,6 +518,27 @@ impl TrustStore {
         key.sign(message).map(|signature| B64.encode(signature)).map_err(|error| error.to_string())
     }
 
+    /// Structured group claims may be signed before the first peer is paired.
+    pub(crate) fn sign_group_control(&self, message: &[u8]) -> Result<String, String> {
+        if !self.is_unlocked() { return Err("Registre verrouillé".into()); }
+        self.device_keypair.as_ref().ok_or("Identité indisponible")?.sign(message)
+            .map(|s| B64.encode(s)).map_err(|_| "Signature du groupe impossible".into())
+    }
+    pub(crate) fn seal_group_control(&self, json: &str) -> Result<String, String> {
+        encrypt_data_secure(json, self.ts_key.as_ref().ok_or("Registre verrouillé")?)
+            .map_err(|_| "Protection des métadonnées de groupe impossible".into())
+    }
+    pub(crate) fn open_group_control(&self, cipher: &str) -> Result<std::sync::Arc<crate::sync_group::Authority>, String> {
+        let key = self.ts_key.as_ref().ok_or("Registre verrouillé")?;
+        if cipher.len() > 2 * crate::sync_group::MAX_STATE_BYTES { return Err(crate::sync_group::invalid()); }
+        let hash = secure_vault_crypto::blake3_hash(cipher.as_bytes());
+        let mut cache = self.group_cache.lock().map_err(|_| crate::sync_group::invalid())?;
+        if let Some((previous, state)) = &*cache { if previous == &hash { return Ok(state.clone()); } }
+        let plain = Zeroizing::new(decrypt_data_secure(cipher, key).map_err(|_| crate::sync_group::invalid())?);
+        let authority = std::sync::Arc::new(crate::sync_group::Authority::parse(&plain)?);
+        *cache = Some((hash, authority.clone())); Ok(authority)
+    }
+
     pub(crate) fn verify_registry_sync(
         &self, key: &str, message: &[u8], signature: &str,
     ) -> Result<(), String> {
@@ -593,7 +617,7 @@ impl TrustStore {
     }
 }
 
-fn decode_sync_key(key: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_sync_key(key: &str) -> Result<Vec<u8>, String> {
     if key.len() > 4096 {
         return Err("Clé d’appairage invalide".into());
     }

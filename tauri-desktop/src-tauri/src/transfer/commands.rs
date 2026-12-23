@@ -4,8 +4,6 @@
 //! C2: transfer_connect             — Connecte et handshake (receiver)
 //! C3: transfer_confirm_and_execute — Confirme safety number + transfère (sender ou receiver)
 //! C4: transfer_scan_local_network  — Scan mDNS + IPv6
-//! C5: transfer_get_trusted_peers   — Liste les pairs de confiance
-//! C6: transfer_revoke_trust        — Révoque un pair
 //! C7: transfer_get_status          — Statut d'un transfert en cours
 //! C8: transfer_cancel              — Annule un transfert
 //! C16: transfer_start_sync_pairing — Démarre l'appairage sync (initiateur, background)
@@ -20,7 +18,7 @@ use tokio::sync::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use std::sync::Arc;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::discovery::{DiscoveryService, DiscoveredPeer};
 use super::handshake;
@@ -81,6 +79,9 @@ pub enum TransferRole {
 
 /// État global du module de transfert
 pub struct TransferManager {
+    pub(crate) visual: Arc<Mutex<super::visual::Hub>>,
+    pub(crate) pending_pairings: Arc<Mutex<HashMap<String, super::pairing::Pending>>>,
+    pub(crate) group: Arc<Mutex<crate::sync_group::flow::Hub>>,
     pub discovery: DiscoveryService,
     pub trust_store: Arc<Mutex<TrustStore>>,
     pub active_transfers: Arc<Mutex<HashMap<String, TransferInfo>>>,
@@ -109,6 +110,9 @@ impl TransferManager {
         let discovery = DiscoveryService::new(peer_name, visible.clone());
 
         Ok(Self {
+            visual: Default::default(),
+            pending_pairings: Default::default(),
+            group: Default::default(),
             discovery,
             trust_store: Arc::new(Mutex::new(trust_store)),
             active_transfers: Arc::new(Mutex::new(HashMap::new())),
@@ -135,6 +139,7 @@ impl TransferManager {
         self.discovery.set_trust_info(Some(fingerprint), Vec::new()).await;
         let listener = TransportListener::bind(0).await?;
         let worker = super::registry_sync::RegistrySync {
+            group: self.group.clone(),
             trust_store: self.trust_store.clone(),
             session_token: state.session_token.clone(),
             isolation: state.isolation_mode.clone(),
@@ -152,6 +157,7 @@ impl TransferManager {
         }
         self.discovery.advertise_registry_sync(0).await;
         self.sync_activity.reset();
+        *self.group.lock().await = Default::default();
     }
 
     pub(crate) async fn stop_offers(&self) {
@@ -164,6 +170,7 @@ impl TransferManager {
             }
         }
         self.discovery.clear_offer().await;
+        *self.visual.lock().await = Default::default();
     }
 
 }
@@ -172,8 +179,17 @@ impl TransferManager {
 // lifecycle writer (lock/switch). Tokio's fair RwLock prevents new readers when
 // a writer is queued. Only network waits are cancelled: filesystem/DB commits
 // finish under the existing lifecycle guard, never as detached blocking work.
-async fn transfer_io<T>(
+pub(super) async fn transfer_io<T>(
     state: &crate::AppState, context: &crate::vault::VaultContext, id: &str,
+    future: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    guarded_network_io(state, context, Some(id), future).await
+}
+
+async fn guarded_network_io<T>(
+    state: &crate::AppState,
+    context: &crate::vault::VaultContext,
+    id: Option<&str>,
     future: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     tokio::pin!(future);
@@ -188,7 +204,9 @@ async fn transfer_io<T>(
         {
             let guard = state.transfer_manager.lock().await;
             let manager = guard.as_ref().ok_or("Transfert annulé")?;
-            if !manager.transfer_roles.lock().await.contains_key(id) { return Err("Transfert annulé".into()); }
+            if let Some(id) = id {
+                if !manager.transfer_roles.lock().await.contains_key(id) && !manager.pending_pairings.lock().await.contains_key(id) { return Err("Transfert annulé".into()); }
+            }
         }
         tokio::select! {
             biased;
@@ -215,7 +233,7 @@ enum OfferKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PairingProtocol {
+pub(super) enum PairingProtocol {
     Legacy,
     SignedRegistry,
 }
@@ -223,6 +241,7 @@ enum PairingProtocol {
 const OFFER_ACK_CAPABILITY: &str = "offer-ready-v1";
 
 struct PeerHello {
+    visual: bool,
     name: String,
     pairing_protocol: PairingProtocol,
     acknowledge_offer: bool,
@@ -230,9 +249,9 @@ struct PeerHello {
 }
 
 fn capabilities(kind: OfferKind) -> Vec<String> {
-    let mut capabilities = vec!["pqc-kem".into(), "chacha20".into()];
+    let mut capabilities = vec!["pqc-kem".into(), "chacha20".into(), super::visual::CAPABILITY.into()];
     if kind == OfferKind::Pairing {
-        capabilities.extend(["sync-pair-v2".into(), "sync-pair".into()]);
+        capabilities.extend(["sync-pair-v2".into(), "sync-pair".into(), "sync-pair-confirm-v1".into()]);
     } else {
         capabilities.extend([OFFER_ACK_CAPABILITY.into(), "secure-notes-v1".into(), "credentials-totp-v2".into()]);
     }
@@ -245,6 +264,9 @@ fn read_hello(message: TransferMessage, kind: OfferKind) -> Result<PeerHello, St
     };
     if protocol_version != protocol::PROTOCOL_VERSION {
         return Err("Version du protocole incompatible. Mettez à jour les deux appareils.".into());
+    }
+    if kind == OfferKind::Pairing && !capabilities.iter().any(|c| c == "sync-pair-confirm-v1") {
+        return Err("Mettez à jour les deux appareils pour confirmer explicitement leur identité".into());
     }
     let pairing = if capabilities.iter().any(|capability| capability == "sync-pair-v2") {
         Some(PairingProtocol::SignedRegistry)
@@ -262,6 +284,7 @@ fn read_hello(message: TransferMessage, kind: OfferKind) -> Result<PeerHello, St
         _ => return Err("Le code correspond à un autre type d’offre (transfert ou appairage).".into()),
     };
     Ok(PeerHello {
+        visual: capabilities.iter().any(|c| c == super::visual::CAPABILITY),
         name: peer_name,
         pairing_protocol,
         acknowledge_offer: capabilities.iter().any(|capability| capability == OFFER_ACK_CAPABILITY),
@@ -315,6 +338,7 @@ async fn listen_for_offer(
 }
 
 struct NegotiatedOffer {
+    visual: Option<super::visual::Binding>,
     connection: TransportConnection,
     session: SecureSession,
     safety_number: String,
@@ -348,7 +372,13 @@ async fn negotiate_offer(
     protocol::write_message(stream, &TransferMessage::KemCiphertext { ct_bytes }).await?;
     let mut session = SecureSession::new(result.session_key, false)?;
     result.session_key.zeroize();
-    let first_message = session.recv_message(stream).await?;
+    let mut first_message = session.recv_message(stream).await?;
+    let visual = if let TransferMessage::VisualSession { payload } = first_message {
+        let binding = super::visual::verify_binding(&payload, &connection.channel_binding)?;
+        if (kind == OfferKind::Transfer) != (binding.operation == super::visual::Operation::Transfer) { return Err("Type de session visuelle incorrect".into()); }
+        first_message = session.recv_message(stream).await?; Some(binding)
+    } else { None };
+    if visual.as_ref().is_some_and(|binding| binding.issuer_name != peer.name) { return Err("Le nom annoncé diffère de l’identité de l’offre signée".into()); }
     let valid = matches!(
         (kind, &first_message),
         (OfferKind::Transfer, TransferMessage::TransferOffer { .. })
@@ -361,7 +391,7 @@ async fn negotiate_offer(
         session.send_message(stream, &TransferMessage::OfferReady).await?;
     }
     Ok(NegotiatedOffer {
-        connection, session, safety_number: result.safety_number.clone(),
+        visual, connection, session, safety_number: result.safety_number.clone(),
         peer_name: peer.name, pairing_protocol: peer.pairing_protocol, first_message,
     })
 }
@@ -409,6 +439,22 @@ async fn send_transfer_offer(
     Ok(())
 }
 
+// A cancelled network future must also retire its temporary advertisement.
+struct ReceiverAdvertisement {
+    discovery: DiscoveryService,
+    port: u16,
+    armed: bool,
+}
+impl Drop for ReceiverAdvertisement {
+    fn drop(&mut self) {
+        if self.armed {
+            let discovery = self.discovery.clone();
+            let port = self.port;
+            tokio::spawn(async move { discovery.unregister_receiver_mdns(port).await; });
+        }
+    }
+}
+
 async fn receive_offer(
     discovery: &DiscoveryService,
     code: &str,
@@ -450,6 +496,7 @@ async fn receive_offer(
     }
     let listener = TransportListener::bind(0).await?;
     let port = listener.local_port;
+    let mut advertisement = ReceiverAdvertisement { discovery: discovery.clone(), port, armed: true };
     if let Err(error) = discovery.register_receiver_mdns(port).await {
         return Err(last_error.unwrap_or(error));
     }
@@ -472,6 +519,7 @@ async fn receive_offer(
         }
     };
     discovery.unregister_receiver_mdns(port).await;
+    advertisement.armed = false;
     result
 
 }
@@ -861,6 +909,14 @@ pub(crate) async fn native_test_connection_pair() -> Result<((TransportConnectio
 mod transfer_limits_tests {
     use super::*;
 
+    #[test]
+    fn pairing_without_explicit_confirmation_capability_is_rejected() {
+        assert!(read_hello(TransferMessage::Hello {
+            protocol_version: protocol::PROTOCOL_VERSION, peer_name: "synthetic old peer".into(),
+            capabilities: vec!["sync-pair-v2".into(), "sync-pair".into()],
+        }, OfferKind::Pairing).is_err(), "Pairing must not silently bypass dual consent");
+    }
+
     #[tokio::test]
     async fn tcp_offer_requires_the_receiver_to_authenticate_before_confirming() {
         let listener = TransportListener::bind(0).await.unwrap();
@@ -910,6 +966,34 @@ mod transfer_limits_tests {
         }
     }
 
+
+    #[tokio::test]
+    async fn visual_transfer_authenticates_same_engine_and_rejects_identity_substitution_before_consent(){
+        let dir=tempfile::tempdir().unwrap();let mut store=TrustStore::load(dir.path()).unwrap();store.unlock(&crate::secure_key::SecureKey::from_slice(&[71;32])).unwrap();
+        for substitution in [false,true]{
+            let listener=TransportListener::bind(0).await.unwrap();let code=handshake::generate_wormhole_code();let mut hub=super::super::visual::Hub::default();
+            let id=uuid::Uuid::new_v4().to_string();hub.register(&id,super::super::visual::Operation::Transfer,&code,"sender",&store.device_verifying_key_b64().unwrap()).unwrap();
+            let expected=hub.offers[&id].payload.binding.clone();let mut presented=expected.clone();if substitution{presented.session=uuid::Uuid::new_v4().to_string();}
+            let peer=DiscoveredPeer{name:"synthetic".into(),addr:"127.0.0.1".into(),port:listener.local_port,method:"Direct".into(),verified:false};
+            let (mut sender,receiver)=tokio::try_join!(listener.accept(),connect_to_peer(&peer)).unwrap();
+            let outgoing=async{
+                let (hello,mut session,_)=initiate_offer(&mut sender.stream,&code,"sender",OfferKind::Transfer).await?;
+                let proof=super::super::visual::binding_proof(&store,&presented,&sender.channel_binding)?;
+                session.send_message(&mut sender.stream,&TransferMessage::VisualSession{payload:proof}).await?;
+                send_transfer_offer(&mut sender.stream,&mut session,vec![TransferItem{item_type:TransferItemType::Password,name:"synthetic".into(),size:1,integrity_hash:String::new()}],1,hello.acknowledge_offer).await?;
+                // The only consent message here is an explicit rejection from the receiver. No data frame is sent.
+                Ok::<_,String>(session.recv_message(&mut sender.stream).await?)
+            };
+            let incoming=async{
+                let mut offer=negotiate_offer(receiver,&code,"receiver",OfferKind::Transfer).await?;
+                let checked=super::super::visual::check_expected(Some(&expected),offer.visual.as_ref());
+                offer.session.send_message(&mut offer.connection.stream,&TransferMessage::SafetyNumberConfirm{confirmed:false}).await?;
+                Ok::<_,String>(checked.is_ok())
+            };
+            let (sent,received)=tokio::time::timeout(Duration::from_secs(5),async{tokio::join!(outgoing,incoming)}).await.unwrap();
+            assert!(matches!(sent.unwrap(),TransferMessage::SafetyNumberConfirm{confirmed:false}));assert_eq!(received.unwrap(),!substitution);
+        }
+    }
     #[test]
     fn chunks_must_be_ordered_bounded_and_end_on_item_boundary() {
         let cap = 1024u64;
@@ -1109,7 +1193,7 @@ pub async fn transfer_create_offer(
         .as_secs();
 
     tm.active_transfers.lock().await.insert(transfer_id.clone(), TransferInfo {
-        transfer_id: transfer_id.clone(),
+        peer_verifying_key: None,        transfer_id: transfer_id.clone(),
         state: TransferState::WaitingForPeer,
         connection_method: ConnectionMethod::MdnsLocal,
         safety_number: None,
@@ -1133,6 +1217,9 @@ pub async fn transfer_create_offer(
     // Spawn background task: accept incoming connection OR discover receiver + connect out
     let discovery = tm.discovery.clone();
     let active_slot = tm.active_offer.clone();
+    let visual = tm.visual.clone();
+    let visual_store = tm.trust_store.clone();
+    visual.lock().await.register(&transfer_id, super::visual::Operation::Transfer, &base_wormhole_code, &tm.peer_name, &visual_store.lock().await.device_verifying_key_b64()?)?;
     let task = tokio::spawn(async move {
         let result: Result<(), String> = async {
             // ═══ V-03 SPAKE2 rate-limiting ═══
@@ -1187,7 +1274,7 @@ pub async fn transfer_create_offer(
                 eprintln!("[TRANSFER] Sender: connected to {}! Starting handshake...", peer_addr_log);
 
                 // ─── Attempt full SPAKE2 + ML-KEM handshake ───
-                let handshake_result: Result<(), String> = tokio::time::timeout(remaining.min(NEGOTIATION_TIMEOUT), async {
+                let handshake_result: Result<(), String> = tokio::time::timeout_at(deadline.min(tokio::time::Instant::now() + NEGOTIATION_TIMEOUT), async {
                     let mut conn = conn;
                     let stream = &mut conn.stream;
 
@@ -1196,6 +1283,11 @@ pub async fn transfer_create_offer(
                     }
                     let (peer, mut secure_session, safety_number) =
                         initiate_offer(stream, &wc, &peer_name_clone, OfferKind::Transfer).await?;
+                    if peer.visual {
+                        let binding = visual.lock().await.offers.get(&tid).ok_or("Offre visuelle expirée")?.payload.binding.clone();
+                        let payload = super::visual::binding_proof(&*visual_store.lock().await, &binding, &conn.channel_binding)?;
+                        secure_session.send_message(stream, &TransferMessage::VisualSession { payload }).await?;
+                    }
                     if offer_items.iter().any(|item| item.item_type == TransferItemType::SecureNote) && !peer.secure_notes {
                         return Err("Le destinataire doit être mis à jour pour recevoir des notes".into());
                     }
@@ -1203,6 +1295,7 @@ pub async fn transfer_create_offer(
                         stream, &mut secure_session, offer_items.clone(), offer_total_size, peer.acknowledge_offer,
                     ).await?;
 
+                    if tokio::time::Instant::now() >= deadline { return Err("Code temporaire expiré".into()); }
                     active_connections.lock().await.insert(tid.clone(), conn);
                     active_sessions.lock().await.insert(tid.clone(), secure_session);
                     if let Some(info) = active_transfers.lock().await.get_mut(&tid) {
@@ -1246,6 +1339,7 @@ pub async fn transfer_create_offer(
                 info.state = TransferState::Failed { reason: e };
             }
         }
+        visual.lock().await.offers.remove(&tid);
         let mut active = active_slot.lock().await;
         if active.as_ref().is_some_and(|(id, _)| id == &tid) {
             discovery.clear_offer().await;
@@ -1274,6 +1368,9 @@ pub async fn transfer_connect(
     state: tauri::State<'_, crate::AppState>,
     context: crate::vault::VaultContext,
 ) -> Result<ConnectResponse, String> {
+    transfer_connect_service(request, state.inner(), context, None).await
+}
+pub(crate) async fn transfer_connect_service(mut request: ConnectRequest, state: &crate::AppState, context: crate::vault::VaultContext, expected: Option<super::visual::Binding>) -> Result<ConnectResponse, String> {
     let _lifecycle = crate::vault::access(&state, &context).await?;
     // Vérifier le mode isolation réseau
     if *state.isolation_mode.lock().await {
@@ -1288,12 +1385,14 @@ pub async fn transfer_connect(
         let tm = tm.as_ref().ok_or("Module de transfert non initialisé")?;
         (tm.discovery.clone(), tm.peer_name.clone())
     };
-    let (code, endpoint) = parse_access_code(&request.wormhole_code)?;
+    let raw_code = Zeroizing::new(std::mem::take(&mut request.wormhole_code));
+    let (code, endpoint) = parse_access_code(&raw_code)?;
     let direct_peer = request.peer_addr.zip(request.peer_port).map(|(addr, port)| DiscoveredPeer {
         name: "Pair découvert".into(), addr, port, method: "Direct".into(), verified: false,
     });
-    let offer = receive_offer(&discovery, code, &name, OfferKind::Transfer,
-        endpoint.into_iter().chain(direct_peer).collect()).await?;
+    let offer = guarded_network_io(state, &context, None, receive_offer(&discovery, code, &name, OfferKind::Transfer,
+        endpoint.into_iter().chain(direct_peer).collect())).await?;
+    super::visual::check_expected(expected.as_ref(), offer.visual.as_ref())?;
     let NegotiatedOffer {
         connection, session: secure_session, safety_number, peer_name: sender_name,
         first_message: TransferMessage::TransferOffer { items, total_size }, ..
@@ -1321,7 +1420,7 @@ pub async fn transfer_connect(
 
     // Record transfer state
     tm.active_transfers.lock().await.insert(transfer_id.clone(), TransferInfo {
-        transfer_id: transfer_id.clone(),
+        peer_verifying_key: None,        transfer_id: transfer_id.clone(),
         state: TransferState::ConfirmingSafetyNumber,
         connection_method: method,
         safety_number: Some(safety_number.clone()),
@@ -2299,58 +2398,6 @@ pub async fn transfer_scan_local_network(
     Ok(peers)
 }
 
-/// C5 : Liste les pairs de confiance
-#[tauri::command]
-pub async fn transfer_get_trusted_peers(
-    state: tauri::State<'_, crate::AppState>,
-    context: crate::vault::VaultContext,
-) -> Result<Vec<super::trust_store::TrustedPeer>, String> {
-    let _lifecycle = crate::vault::access(&state, &context).await?;
-    crate::validate_session(&state).await?;
-
-    let tm_guard = state.transfer_manager.lock().await;
-    let tm = tm_guard.as_ref().ok_or("Module de transfert non initialisé")?;
-
-    let store = tm.trust_store.lock().await;
-    Ok(store.list_trusted())
-}
-
-/// C6 : Révoque la confiance d'un pair
-#[tauri::command]
-pub async fn transfer_revoke_trust(
-    fingerprint: String,
-    state: tauri::State<'_, crate::AppState>,
-    context: crate::vault::VaultContext,
-) -> Result<bool, String> {
-    let _lifecycle = crate::vault::access(&state, &context).await?;
-    crate::validate_session(&state).await?;
-
-    let tm_guard = state.transfer_manager.lock().await;
-    let tm = tm_guard.as_ref().ok_or("Module de transfert non initialisé")?;
-
-    let mut store = tm.trust_store.lock().await;
-    store.revoke_trust(&fingerprint)
-}
-
-/// C6b : Ajoute un pair de confiance manuellement (depuis la liste des pairs découverts)
-#[tauri::command]
-pub async fn transfer_add_trusted_peer(
-    name: String,
-    fingerprint: String,
-    state: tauri::State<'_, crate::AppState>,
-    context: crate::vault::VaultContext,
-) -> Result<bool, String> {
-    let _lifecycle = crate::vault::access(&state, &context).await?;
-    crate::validate_session(&state).await?;
-
-    let tm_guard = state.transfer_manager.lock().await;
-    let tm = tm_guard.as_ref().ok_or("Module de transfert non initialisé")?;
-
-    let mut store = tm.trust_store.lock().await;
-    store.trust_peer(&name, &fingerprint)?;
-    Ok(true)
-}
-
 /// C7 : Statut d'un transfert en cours
 #[tauri::command]
 pub async fn transfer_get_status(
@@ -2394,6 +2441,8 @@ pub async fn transfer_cancel(
         tm.transfer_roles.lock().await.remove(&transfer_id);
         tm.pending_items.lock().await.remove(&transfer_id);
         tm.incoming_items.lock().await.remove(&transfer_id);
+        tm.pending_pairings.lock().await.remove(&transfer_id);
+        tm.visual.lock().await.offers.remove(&transfer_id);
         Ok(removed)
     } else {
         Ok(false)
@@ -2595,6 +2644,7 @@ pub(crate) async fn transfer_remove_sync_device_service(
 /// Réponse de l'appairage (côté initiateur)
 #[derive(Debug, Serialize)]
 pub struct SyncPairingOffer {
+    pub local_port: u16,
     pub pairing_id: String,
     pub wormhole_code: String,
 }
@@ -2602,6 +2652,10 @@ pub struct SyncPairingOffer {
 /// Résultat de l'appairage (côté joiner)
 #[derive(Debug, Serialize)]
 pub struct SyncPairingResult {
+    pub pairing_id: String,
+    pub safety_number: String,
+    pub device_verifying_key: String,
+    pub pending: bool,
     pub success: bool,
     pub device_name: String,
 }
@@ -2639,6 +2693,7 @@ pub(crate) async fn transfer_start_sync_pairing_service(
     let tm_guard = state.transfer_manager.lock().await;
     let tm = tm_guard.as_ref().ok_or("Module de transfert non initialisé")?;
 
+    if tm.pending_pairings.lock().await.len() >= 32 { return Err("Trop d’appairages en attente ; annulez une session".into()); }
     // Vérifier que le trust store est déverrouillé et obtenir notre clé ML-DSA
     let (our_vk_b64, our_name) = {
         let store = tm.trust_store.lock().await;
@@ -2695,7 +2750,7 @@ pub(crate) async fn transfer_start_sync_pairing_service(
         .as_secs();
 
     tm.active_transfers.lock().await.insert(pairing_id.clone(), TransferInfo {
-        transfer_id: pairing_id.clone(),
+        peer_verifying_key: None,        transfer_id: pairing_id.clone(),
         state: TransferState::WaitingForPeer,
         connection_method: ConnectionMethod::MdnsLocal,
         safety_number: None,
@@ -2705,6 +2760,10 @@ pub(crate) async fn transfer_start_sync_pairing_service(
 
     // Clone for background task
     let active_transfers = tm.active_transfers.clone();
+    let active_connections = tm.active_connections.clone();
+    let active_sessions = tm.active_sessions.clone();
+    let pending_pairings = tm.pending_pairings.clone();
+    let expiry = super::pairing::Expiry::new(tm);
     let trust_store = tm.trust_store.clone();
     let pid = pairing_id.clone();
     let wc = base_wormhole_code.clone();
@@ -2718,16 +2777,24 @@ pub(crate) async fn transfer_start_sync_pairing_service(
     // ── Background task: accept connection → handshake → exchange ML-DSA keys ──
     let discovery = tm.discovery.clone();
     let active_slot = tm.active_offer.clone();
+    let visual = tm.visual.clone();
+    let visual_store = tm.trust_store.clone();
+    visual.lock().await.register(&pairing_id, super::visual::Operation::Pairing, &base_wormhole_code, &tm.peer_name, &visual_store.lock().await.device_verifying_key_b64()?)?;
     let task = tokio::spawn(async move {
         let result: Result<(), String> = async {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(WORMHOLE_TTL_SECS);
             for attempt in 0..5 {
                 let mut conn = listen_for_offer(&listener, deadline).await?;
-                let stream = &mut conn.stream;
                 let negotiation_deadline = deadline.min(tokio::time::Instant::now() + NEGOTIATION_TIMEOUT);
                 let result = tokio::time::timeout_at(negotiation_deadline, async {
-                    let (peer, mut secure_session, _) =
+                    let stream = &mut conn.stream;
+                    let (peer, mut secure_session, safety_number) =
                         initiate_offer(stream, &wc, &name, OfferKind::Pairing).await?;
+                    if peer.visual {
+                        let binding = visual.lock().await.offers.get(&pid).ok_or("Offre visuelle expirée")?.payload.binding.clone();
+                        let payload = super::visual::binding_proof(&*visual_store.lock().await, &binding, &conn.channel_binding)?;
+                        secure_session.send_message(stream, &TransferMessage::VisualSession { payload }).await?;
+                    }
                     let pairing_protocol = peer.pairing_protocol;
                     if let Some(info) = active_transfers.lock().await.get_mut(&pid) {
                         info.state = TransferState::Handshaking;
@@ -2764,11 +2831,20 @@ pub(crate) async fn transfer_start_sync_pairing_service(
                             {
                                 return Err("Appairage annulé".into());
                             }
-                            finish_pairing(&mut *trust_store.lock().await, pairing_protocol,
-                                &device_name, &verifying_key_b64, &trust_data)?;
-
+                            super::trust_store::decode_sync_key(&verifying_key_b64)?;
+                            if device_name.is_empty() || device_name.len() > 256 || tokio::time::Instant::now() >= deadline { return Err("Identité invalide ou appairage expiré".into()); }
+                            let display_key = verifying_key_b64.clone();
+                            let pending = super::pairing::Pending { protocol: pairing_protocol, initiator: true,
+                                own_name: name.clone(), own_key: vk_b64.clone(), peer_name: device_name.clone(),
+                                peer_key: verifying_key_b64, registry: trust_data, binding: conn.channel_binding, deadline };
+                            { let mut staged = pending_pairings.lock().await; if staged.len() >= 32 { return Err("Trop d’appairages en attente".into()); } staged.insert(pid.clone(), pending); }
+                            active_connections.lock().await.insert(pid.clone(), conn);
+                            active_sessions.lock().await.insert(pid.clone(), secure_session);
+                            expiry.arm(pid.clone(), deadline);
                             if let Some(info) = active_transfers.lock().await.get_mut(&pid) {
-                                info.state = TransferState::Completed;
+                                info.state = TransferState::ConfirmingSafetyNumber;
+                                info.safety_number = Some(safety_number);
+                                info.peer_verifying_key = Some(display_key);
                                 info.peer_name = Some(device_name);
                             }
                         }
@@ -2795,6 +2871,7 @@ pub(crate) async fn transfer_start_sync_pairing_service(
                 info.state = TransferState::Failed { reason: e };
             }
         }
+        visual.lock().await.offers.remove(&pid);
         let mut active = active_slot.lock().await;
         if active.as_ref().is_some_and(|(id, _)| id == &pid) {
             discovery.clear_offer().await;
@@ -2804,7 +2881,7 @@ pub(crate) async fn transfer_start_sync_pairing_service(
     *active_offer = Some((pairing_id.clone(), task));
 
     Ok(SyncPairingOffer {
-        pairing_id,
+        local_port: actual_port,        pairing_id,
         wormhole_code,
     })
 }
@@ -2830,6 +2907,10 @@ pub(crate) async fn transfer_join_sync_pairing_service(
     state: &crate::AppState,
     context: crate::vault::VaultContext,
 ) -> Result<SyncPairingResult, String> {
+    transfer_join_sync_pairing_bound(wormhole_code, state, context, None).await
+}
+pub(crate) async fn transfer_join_sync_pairing_bound(wormhole_code: String, state: &crate::AppState, context: crate::vault::VaultContext, expected: Option<super::visual::Binding>) -> Result<SyncPairingResult, String> {
+    let wormhole_code = Zeroizing::new(wormhole_code);
     let _lifecycle = crate::vault::access(&state, &context).await?;
     // Vérifier le mode isolation réseau
     if *state.isolation_mode.lock().await {
@@ -2842,6 +2923,7 @@ pub(crate) async fn transfer_join_sync_pairing_service(
     let (discovery, our_vk_b64, our_name) = {
         let guard = state.transfer_manager.lock().await;
         let tm = guard.as_ref().ok_or("Module de transfert non initialisé")?;
+        if tm.pending_pairings.lock().await.len() >= 32 { return Err("Trop d’appairages en attente".into()); }
         let store = tm.trust_store.lock().await;
         if !store.is_unlocked() {
             return Err("Registre de confiance verrouillé".into());
@@ -2849,10 +2931,11 @@ pub(crate) async fn transfer_join_sync_pairing_service(
         (tm.discovery.clone(), store.device_verifying_key_b64()?, tm.peer_name.clone())
     };
     let (code, endpoint) = parse_access_code(&wormhole_code)?;
-    let offer = receive_offer(&discovery, code, &our_name, OfferKind::Pairing,
-        endpoint.into_iter().collect()).await?;
+    let offer = guarded_network_io(state, &context, None, receive_offer(&discovery, code, &our_name, OfferKind::Pairing,
+        endpoint.into_iter().collect())).await?;
+    super::visual::check_expected(expected.as_ref(), offer.visual.as_ref())?;
     let NegotiatedOffer {
-        mut connection, session: mut secure_session, pairing_protocol,
+        mut connection, session: mut secure_session, pairing_protocol, safety_number: offer_safety,
         first_message: TransferMessage::SyncPairRequest {
             device_name: initiator_device_name, verifying_key_b64: initiator_vk_b64, trust_data,
         }, ..
@@ -2863,36 +2946,45 @@ pub(crate) async fn transfer_join_sync_pairing_service(
     if *state.isolation_mode.lock().await || *state.session_token.lock().await != session_token {
         return Err("Appairage annulé".into());
     }
+    super::trust_store::decode_sync_key(&initiator_vk_b64)?;
+    if let Some(binding) = expected.as_ref() { if super::visual::key_hash(&initiator_vk_b64)? != binding.issuer_hash || initiator_device_name != binding.issuer_name { return Err("Identité différente du QR".into()); } }
+    if initiator_device_name.is_empty() || initiator_device_name.len() > 256 { return Err("Identité d’appairage invalide".into()); }
+    let pairing_id = uuid::Uuid::new_v4().to_string();
+    let safety_number = offer_safety;
     let local_export = {
-        let tm_guard = state.transfer_manager.lock().await;
-        let tm = tm_guard.as_ref().ok_or("Module de transfert non initialisé")?;
-        let mut store = tm.trust_store.lock().await;
-        let export = match pairing_protocol {
-            PairingProtocol::SignedRegistry => store.export_for_sync()?,
-            PairingProtocol::Legacy => String::new(),
-        };
-        finish_pairing(&mut store, pairing_protocol, &initiator_device_name, &initiator_vk_b64, &trust_data)?;
-        export
+        let manager = state.transfer_manager.lock().await;
+        let tm = manager.as_ref().ok_or("Transferts indisponibles")?;
+        let store = tm.trust_store.lock().await;
+        match pairing_protocol { PairingProtocol::SignedRegistry => store.export_for_sync()?, PairingProtocol::Legacy => String::new() }
     };
-
-    let response = TransferMessage::SyncPairResponse {
-        device_name: our_name,
-        verifying_key_b64: our_vk_b64,
-        accepted: true,
-        trust_data: local_export,
-    };
-    secure_session.send_message(&mut connection.stream, &response).await?;
-
-    Ok(SyncPairingResult {
-        success: true,
-        device_name: initiator_device_name,
-    })
+    secure_session.send_message(&mut connection.stream, &TransferMessage::SyncPairResponse {
+        device_name: our_name.clone(), verifying_key_b64: our_vk_b64.clone(), accepted: true, trust_data: local_export,
+    }).await?;
+    let manager = state.transfer_manager.lock().await;
+    let tm = manager.as_ref().ok_or("Transferts indisponibles")?;
+    let mut staged = tm.pending_pairings.lock().await;
+    if staged.len() >= 32 { return Err("Trop d’appairages en attente".into()); }
+    staged.insert(pairing_id.clone(), super::pairing::Pending {
+        protocol: pairing_protocol, initiator: false, own_name: our_name, own_key: our_vk_b64,
+        peer_name: initiator_device_name.clone(), peer_key: initiator_vk_b64.clone(), registry: trust_data,
+        binding: connection.channel_binding, deadline: tokio::time::Instant::now() + Duration::from_secs(WORMHOLE_TTL_SECS),
+    });
+    drop(staged);
+    tm.active_connections.lock().await.insert(pairing_id.clone(), connection);
+    tm.active_sessions.lock().await.insert(pairing_id.clone(), secure_session);
+    super::pairing::Expiry::new(tm).arm(pairing_id.clone(), tokio::time::Instant::now() + Duration::from_secs(WORMHOLE_TTL_SECS));
+    tm.active_transfers.lock().await.insert(pairing_id.clone(), TransferInfo {peer_verifying_key:Some(initiator_vk_b64.clone()),transfer_id:pairing_id.clone(),
+        state:TransferState::ConfirmingSafetyNumber,connection_method:ConnectionMethod::MdnsLocal,
+        safety_number:Some(safety_number.clone()),peer_name:Some(initiator_device_name.clone()),
+        created_at:std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()});
+    Ok(SyncPairingResult { pairing_id, safety_number, device_verifying_key: initiator_vk_b64, pending:true,
+        success:false, device_name:initiator_device_name })
 }
 
 // ─────────────────────────────────────────────────────────
 // C18 : Auto-sync avec un pair appairé découvert sur le même réseau
 
-fn finish_pairing(
+pub(super) fn finish_pairing(
     store: &mut TrustStore, protocol: PairingProtocol, name: &str, key: &str, trust_data: &str,
 ) -> Result<(), String> {
     match protocol {

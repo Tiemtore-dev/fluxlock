@@ -68,3 +68,7 @@ node browser-extension/tests/forms-browser.mjs
 node browser-extension/tests/popup-ui.mjs
 RUST_MIN_STACK=16777216 cargo test --locked --lib --manifest-path tauri-desktop/src-tauri/Cargo.toml
 ```
+
+### Apparence
+
+Le sélecteur **Apparence** permet de suivre le système ou de choisir Clair/Sombre. Le sélecteur **Couleur d’accent** propose Par défaut, Océan, Améthyste et Crépuscule, avec les mêmes palettes que l’application. Le choix est enregistré dans le navigateur et appliqué au popup et au panneau latéral.

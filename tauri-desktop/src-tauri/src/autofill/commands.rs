@@ -112,6 +112,8 @@ pub async fn autofill_prompt(
     check_window(p, &request_id, &window)?;
     let kind = if p.target.is_none() {
         "pair"
+    } else if p.history_mode {
+        "history"
     } else if p.save_payload.is_some() {
         "save"
     } else if p.passkey_request.is_some() {
@@ -129,7 +131,8 @@ pub async fn autofill_prompt(
         .save_payload
         .as_ref()
         .map(|(u, _)| u.as_str())
-        .or_else(|| p.passkey_request.as_ref().map(|r| r.user_name.as_str()));
+        .or_else(|| p.passkey_request.as_ref().map(|r| r.user_name.as_str()))
+        .or_else(|| p.preselected_login.as_ref().map(|(_, label)| label.as_str()));
     Ok(
         serde_json::json!({"kind":kind,"vault_name":vault_name,"origin":p.target.as_ref().map(|t|&t.origin),"username":save_username,"fingerprint":p.fingerprint,"browser_confirmed":p.browser_confirmed,"passkey_mode":p.passkey_request.as_ref().map(|r|r.mode.as_str()),"rp_id":p.passkey_request.as_ref().map(|r|r.rp_id.as_str()),"save_review":p.authenticated && p.save_payload.is_some(),"save_candidates":if p.authenticated {p.save_candidates.iter().map(|c|serde_json::json!({"handle":c.handle,"title":c.title,"hint":c.hint})).collect::<Vec<_>>()}else{Vec::new()}}),
     )
@@ -193,7 +196,7 @@ pub(super) async fn authenticate_inner<R: tauri::Runtime>(
     state: &AppState,
 ) -> Result<(), String> {
     let password = password.map(Zeroizing::new);
-    let (user, dir, expected_vault) = {
+    let (user, dir, expected_vault, reason) = {
         let _life = state.auth_lifecycle.write().await;
         let vault = selected(&state).await?;
         let mut guard = state.autofill.pending.lock().await;
@@ -211,6 +214,19 @@ pub(super) async fn authenticate_inner<R: tauri::Runtime>(
                 .ok_or("Cette demande n’est pas un enregistrement")?
                 .0 = username.trim().to_owned();
         }
+        let action = if p.history_mode { "Autoriser la consultation de l’historique local" } else if p.save_payload.is_some() { "Autoriser l'enregistrement d'un identifiant" }
+            else if let Some(request) = &p.passkey_request {
+                if request.mode == "create" { "Autoriser la création d'une passkey" } else { "Autoriser une connexion par passkey" }
+            } else if p.card_mode { "Autoriser l'accès à une carte" }
+            else if p.totp_mode { "Autoriser un code 2FA" }
+            else if p.profile_mode { "Autoriser le remplissage d'une adresse" }
+            else { "Autoriser le remplissage d'un identifiant" };
+        let vault_name = state.selected_vault.lock().await.as_ref()
+            .map(|v| v.descriptor.name.chars().filter(|c| !c.is_control()).take(64).collect::<String>())
+            .unwrap_or_default();
+        let origin = &p.target.as_ref().ok_or("Destination absente")?.origin;
+        let account = p.preselected_login.as_ref().map(|(_, label)| format!(" · {label}")).unwrap_or_default();
+        let reason = format!("FluXlock · {action} pour {origin}{account} (coffre {vault_name})");
         p.accepted = true;
         p.verifying = true;
         state.autofill.busy.store(true, Ordering::SeqCst);
@@ -223,7 +239,7 @@ pub(super) async fn authenticate_inner<R: tauri::Runtime>(
             .map_err(|e| e.to_string())?
             .ok_or("Compte absent")?;
         let dir = state.data_dir.lock().await.clone().ok_or("Coffre absent")?;
-        (user, dir, vault)
+        (user, dir, vault, reason)
     };
     let _ = app.emit("autofill-vault-locked", ());
     // No lifecycle or coordinator mutex is held while the OS waits for the user.
@@ -278,7 +294,7 @@ pub(super) async fn authenticate_inner<R: tauri::Runtime>(
                     Duration::from_secs(30),
                     tokio::task::spawn_blocking(move || {
                         let (id, _, bytes) =
-                            crate::biometric::biometric_login(&dir, &account.username, account.id)?;
+                            crate::biometric::biometric_login_with_reason(&dir, &account.username, account.id, &reason)?;
                         let key = SecureKey::new(bytes);
                         crate::commands::biometric_cmds::validate_enrolled_key(&account, id, &key)?;
                         Ok::<_, String>(key)
@@ -308,6 +324,16 @@ pub(super) async fn authenticate_inner<R: tauri::Runtime>(
     let key = verification?;
     let db_guard = state.db.lock().await;
     let db = db_guard.as_ref().ok_or("Base indisponible")?;
+    if p.history_mode {
+        p.user = user.id;
+        p.authenticated = true;
+        p.expires = Instant::now() + Duration::from_secs(30);
+        drop(key);
+        drop(db_guard);
+        drop(guard);
+        if let Some(window) = app.get_webview_window(&label) { let _ = window.close(); }
+        return Ok(());
+    }
     let target_origin = p.target.as_ref().ok_or("Site absent")?.origin.clone();
 
     if let Some((save_username, _)) = p.save_payload.as_ref() {
@@ -379,7 +405,10 @@ pub(super) async fn authenticate_inner<R: tauri::Runtime>(
         p.candidates = found_totp;
     } else {
         let mut found = candidates(db, &key, user.id, &target_origin).await?;
-        if found.is_empty() {
+        if let Some((expected, label)) = p.preselected_login.as_ref() {
+            found.retain(|candidate| super::login_hint(&p.vault_id, &p.peer, candidate.id, &candidate.stamp) == *expected
+                && super::mask_login(&candidate.username) == *label);
+        } else if found.is_empty() {
             found = super::related_candidates(db, &key, user.id, &target_origin).await?;
         }
         check_label(p, &request_id, &label)?;

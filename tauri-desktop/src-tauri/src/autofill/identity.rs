@@ -51,7 +51,7 @@ impl Identity {
         let mut keys = std::collections::HashSet::new();
         for p in &self.profiles {
             if hex::decode(&p.public).map_or(true, |v| v.len() != 32)
-                || !keys.insert(&p.public)
+                || !keys.insert((&p.public, &p.vault_id))
                 || p.vault_id.len() > 64
                 || p.name.chars().count() > 40
                 || p.name.chars().any(char::is_control)
@@ -148,6 +148,16 @@ mod tests {
         legacy.version = 2;
         legacy.private = super::super::token();
         assert!(legacy.validate().is_err());
+    }
+    #[test]
+    fn same_browser_can_be_authorized_separately_for_multiple_vaults() {
+        let mut identity = Identity::fresh();
+        let browser = hex::encode(fluxlock_autofill_protocol::public_identity(&[1; 64]));
+        identity.profiles.push(Profile { public: browser.clone(), vault_id: "vault-a".into(), name: "Chromium".into() });
+        identity.profiles.push(Profile { public: browser, vault_id: "vault-b".into(), name: "Chromium".into() });
+        assert!(identity.validate().is_ok());
+        identity.profiles.push(identity.profiles[0].clone());
+        assert!(identity.validate().is_err());
     }
     #[test]
     fn four_pq_profiles_fit_both_json_and_windows_utf16_credential_limits() {

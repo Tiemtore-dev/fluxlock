@@ -20,7 +20,7 @@ async fn resolve_data_dir(state: &AppState) -> Result<std::path::PathBuf, String
 
 /// Directory where backups are created. On Android this is a private staging area; the
 /// frontend then copies the file to public storage so it survives an uninstall.
-async fn resolve_backup_dir(state: &AppState) -> Result<std::path::PathBuf, String> {
+pub(crate) async fn resolve_backup_dir(state: &AppState) -> Result<std::path::PathBuf, String> {
     if cfg!(any(target_os = "android", test)) {
         Ok(resolve_data_dir(state).await?.join("backups"))
     } else {
@@ -342,21 +342,11 @@ pub async fn export_text_to_downloads(
         n += 1;
     }
 
-    #[cfg(unix)]
-    {
+    let content = zeroize::Zeroizing::new(content);
+    crate::commands::files::publish_new_file(&path, |file| {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| format!("Erreur écriture fichier: {}", e))?;
-        f.write_all(content.as_bytes())
-            .map_err(|e| format!("Erreur écriture fichier: {}", e))?;
-    }
-    #[cfg(not(unix))]
-    std::fs::write(&path, content).map_err(|e| format!("Erreur écriture fichier: {}", e))?;
+        file.write_all(content.as_bytes()).map_err(|e| e.to_string())
+    })?;
 
     Ok(path.to_string_lossy().to_string())
 }
@@ -387,9 +377,22 @@ fn authorize_cli_backup_source(
 #[derive(Serialize, Deserialize, zeroize::Zeroize)]
 #[zeroize(drop)]
 pub struct RestoreBackupRequest {
+    #[serde(default)]
+    pub mode: RestoreMode,
+    #[serde(default)]
+    pub new_vault_name: Option<String>,
     pub backup_path: String,
     pub master_password: String,
     pub current_password: String,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, zeroize::Zeroize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreMode {
+    #[default]
+    Replace,
+    Merge,
+    NewVault,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -397,6 +400,9 @@ pub struct RestoreBackupResponse {
     pub success: bool,
     pub message: String,
     pub metadata: Option<backup_manager::BackupMetadata>,
+    pub safety_backup_path: Option<String>,
+    pub new_vault_id: Option<String>,
+    pub merge_report: Option<crate::backup_merge::MergeReport>,
 }
 
 #[tauri::command]
@@ -422,8 +428,6 @@ pub(crate) async fn restore_backup_service(mut request:RestoreBackupRequest,stat
         .ok_or("Compte introuvable")?;
     verify_password(&request.current_password, &owner.password_hash)
         .map_err(|_| "Mot de passe actuel incorrect")?;
-    request.current_password.zeroize();
-    state.autofill.reset_vault(&context.vault_id).await?;
 
     let path = std::path::Path::new(&request.backup_path);
     if let Some(app)=app_handle{authorize_backup_source(&app,state,path).await?;}else{
@@ -436,10 +440,23 @@ pub(crate) async fn restore_backup_service(mut request:RestoreBackupRequest,stat
     {
         return Err("Restauration refusée : coffre en lecture seule".into());
     }
-    let old_key=crate::get_or_fetch_vault_key(state,id).await?;
-    let data_dir = resolve_data_dir(&state).await?;
+    if request.mode == RestoreMode::NewVault {
+        let (vault, metadata) = crate::vault::restore_independent(state, path, &request.master_password, request.new_vault_name.as_deref().ok_or("Nom du nouveau coffre requis")?).await?;
+        return Ok(RestoreBackupResponse { success: true, message: format!("Coffre {} restauré", vault.name), metadata: Some(metadata), safety_backup_path: None, new_vault_id: Some(vault.id), merge_report: None });
+    }
+    let data_dir = resolve_data_dir(state).await?;
     let db_path = data_dir.join("sv.db");
     let files_dir = data_dir.join("files");
+    let descriptor = state.selected_vault.lock().await.as_ref().map(|v| v.descriptor.clone());
+    let safety_backup = backup_manager::create_backup_for_vault(db, &files_dir, std::mem::take(&mut request.current_password), &owner.username, &resolve_backup_dir(state).await?, descriptor.as_ref()).await?;
+    state.autofill.reset_vault(&context.vault_id).await?;
+    crate::remote_sync::commands::cancel_delivery(&context.vault_id).await;
+    let old_key=crate::get_or_fetch_vault_key(state,id).await?;
+    if request.mode == RestoreMode::Merge {
+        let (metadata, report) = crate::backup_merge::merge(path, &request.master_password, db, &old_key, id, &files_dir).await?;
+        return Ok(RestoreBackupResponse { success: true, message: format!("Fusion terminée : {} éléments ajoutés, {} doublons, {} incompatibilités", report.imported, report.duplicates, report.incompatibilities.len()), metadata: Some(metadata), safety_backup_path: Some(safety_backup.to_string_lossy().into_owned()), new_vault_id: None, merge_report: Some(report) });
+    }
+    let cloud_credentials=crate::remote_sync::commands::credentials_for_restore(db,&old_key,&context.vault_id).await.unwrap_or_default();
     super::session::clear_transfer_state(&state).await;
     db.pool.close().await;
     let result =
@@ -447,6 +464,11 @@ pub(crate) async fn restore_backup_service(mut request:RestoreBackupRequest,stat
             |new_key|crate::transfer::trust_store::TrustStore::prepare_restore(&data_dir,&old_key,new_key)).await;
     request.master_password.zeroize();
 
+    if let Err(error) = backup_manager::recover_restore(&db_path, &files_dir) {
+        drop(db_guard);
+        super::session::lock_session(state).await;
+        return Err(error);
+    }
     let replacement = match Database::new(&db_path).await {
         Ok(db) => db,
         Err(error) => {
@@ -455,8 +477,18 @@ pub(crate) async fn restore_backup_service(mut request:RestoreBackupRequest,stat
             return Err(error.to_string());
         }
     };
+    // If publication reached the database but returning its status failed,
+    // never keep the previous key/session attached to a different account.
+    let identity_changed = if result.is_err() {
+        replacement.get_vault_owner().await.ok().flatten().is_none_or(|new_owner| new_owner.id != owner.id || new_owner.password_hash != owner.password_hash || new_owner.crypto_salt != owner.crypto_salt)
+    } else { false };
     *db_guard = Some(replacement);
     drop(db_guard);
+    if identity_changed {
+        super::session::lock_session(state).await;
+        let _ = crate::biometric::disable_biometric(&data_dir);
+        return Err("Publication interrompue après remplacement ; déverrouillez de nouveau le coffre".into());
+    }
     let metadata = match result {
         Ok(metadata) => metadata,
         Err(error) => {
@@ -469,6 +501,11 @@ pub(crate) async fn restore_backup_service(mut request:RestoreBackupRequest,stat
         }
     };
     super::session::lock_session(&state).await;
+    for credential in cloud_credentials {
+        if crate::remote_sync::provider::forget_password(&credential).is_err(){
+            debug_log!("Identifiant cloud antérieur à retirer du trousseau système");
+        }
+    }
     let _ = crate::biometric::disable_biometric(&data_dir);
 
     Ok(RestoreBackupResponse {
@@ -478,6 +515,9 @@ pub(crate) async fn restore_backup_service(mut request:RestoreBackupRequest,stat
             metadata.created_at
         ),
         metadata: Some(metadata),
+        safety_backup_path: Some(safety_backup.to_string_lossy().into_owned()),
+        new_vault_id: None,
+        merge_report: None,
     })
 }
 
@@ -532,7 +572,18 @@ pub async fn reset_vault_completely(
             .map_err(|_| "Mot de passe incorrect. Réinitialisation refusée.")?;
     }
 
+    crate::remote_sync::commands::cancel_delivery(&context.vault_id).await;
     let dir = resolve_data_dir(&state).await?;
+    let key = crate::get_or_fetch_vault_key(&state, user_id).await?;
+    let credentials = {
+        let guard = state.db.lock().await;
+        let db = guard.as_ref().ok_or("Base de données non initialisée")?;
+        crate::remote_sync::commands::credentials_for_restore(db, &key, &context.vault_id).await?
+    };
+    drop(key);
+    for credential in credentials {
+        crate::remote_sync::provider::forget_password(&credential)?;
+    }
     crate::biometric::disable_biometric(&dir)?;
     state.autofill.reset_vault(&context.vault_id).await?;
     super::session::lock_session(&state).await;
@@ -570,6 +621,9 @@ pub(crate) fn reset_storage(dir: &std::path::Path) -> Result<(), String> {
         "trust_store.restore.enc",
         ".biometric_enrollment.json",
         "threat_blocked.json",
+        "remote-backup-pending",
+        "remote-incremental-cache",
+        "remote-provider-config",
     ] {
         let path = dir.join(name);
         match std::fs::symlink_metadata(&path) {

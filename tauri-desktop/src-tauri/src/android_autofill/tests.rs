@@ -77,6 +77,10 @@ async fn fixture() -> Fixture {
 }
 async fn ready(f: &Fixture, target: Target) -> String {
     let prompt = f.coordinator.begin(&f.state, target).await.unwrap();
+    authenticate_fixture(f).await;
+    prompt.request
+}
+async fn authenticate_fixture(f:&Fixture) {
     let guard = f.state.db.lock().await;
     let db = guard.as_ref().unwrap();
     schema(db).await.unwrap();
@@ -96,7 +100,6 @@ async fn ready(f: &Fixture, target: Target) -> String {
         root,
         handles: BTreeMap::new(),
     });
-    prompt.request
 }
 #[test]
 fn strict_targets_and_exact_https_origins() {
@@ -397,4 +400,62 @@ async fn expiry_drops_keys_without_cancelling_a_newer_request() {
     assert!(f.coordinator.expire(&f.state, &current).await);
     assert!(f.coordinator.pending.lock().await.is_none());
     assert!(!f.state.autofill.busy.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn android_save_requires_auth_creates_one_association_and_keeps_old_password() {
+    let f=fixture().await;
+    let target=app('a');
+    let prompt=f.coordinator.begin_action(&f.state,target.clone(),false,true).await.unwrap();
+    assert!(f.coordinator.commit_save(&f.state,&prompt.request,"new","android-user",Zeroizing::new("unapproved".into())).await.is_err());
+    let prompt=f.coordinator.begin_action(&f.state,target.clone(),false,true).await.unwrap();
+    authenticate_fixture(&f).await;
+    f.coordinator.commit_save(&f.state,&prompt.request,"new","android-user",Zeroizing::new("SYNTHETIC_ANDROID_OLD".into())).await.unwrap();
+    let prompt=f.coordinator.begin_action(&f.state,target.clone(),false,true).await.unwrap();
+    authenticate_fixture(&f).await;
+    let accounts=f.coordinator.accounts(&f.state,&prompt.request,false).await.unwrap();
+    assert_eq!(accounts.len(),1);
+    assert!(f.coordinator.consume(&f.state,&prompt.request,&accounts[0].handle,false).await.is_err());
+    f.coordinator.commit_save(&f.state,&prompt.request,&accounts[0].handle,"android-user",Zeroizing::new("SYNTHETIC_ANDROID_NEW".into())).await.unwrap();
+    let request=ready(&f,target).await;
+    let list=f.coordinator.accounts(&f.state,&request,false).await.unwrap();
+    assert_eq!(list.len(),1);
+    assert_eq!(f.coordinator.consume(&f.state,&request,&list[0].handle,false).await.unwrap().password,"SYNTHETIC_ANDROID_NEW");
+    let guard=f.state.db.lock().await;let db=guard.as_ref().unwrap();
+    let history:String=sqlx::query_scalar("SELECT payload FROM password_history").fetch_one(&db.pool).await.unwrap();
+    assert!(!history.contains("SYNTHETIC_ANDROID_OLD"));
+}
+#[tokio::test]
+async fn android_totp_and_card_delivery_are_distinct_from_password_delivery() {
+    let f=fixture().await;
+    {
+        let guard=f.state.db.lock().await;let db=guard.as_ref().unwrap();
+        password_store::insert(db,&f.key,f.user,&CreatePasswordRequest{title:"OTP".into(),username:Some("otp-user".into()),password:"SYNTHETIC_OTP_PASSWORD".into(),url:None,notes:None,category:None,totp_secret:Some("JBSWY3DPEHPK3PXP".into())}).await.unwrap();
+        crate::card_store::write(db,&f.key,f.user,&serde_json::json!({"title":"Synthetic","cardholder_name":"Synthetic Holder","card_number":"4111111111111111","brand":"Visa","last4":"1111","exp_month":"12","exp_year":"2030","cvv":"123","notes":""}),None).await.unwrap();
+    }
+    let target=app('a');
+    let request=ready(&f,target.clone()).await;
+    let choices=f.coordinator.accounts(&f.state,&request,true).await.unwrap();
+    let choice=choices.iter().find(|c|c.username=="otp-user").unwrap();
+    f.coordinator.consume(&f.state,&request,&choice.handle,true).await.unwrap();
+    assert!(f.coordinator.totp_available(&f.state,&target).await.unwrap());
+    assert!(!f.coordinator.totp_available(&f.state,&app('b')).await.unwrap());
+    let prompt=f.coordinator.begin_action(&f.state,target.clone(),true,false).await.unwrap();
+    authenticate_fixture(&f).await;
+    let list=f.coordinator.accounts(&f.state,&prompt.request,false).await.unwrap();
+    assert_eq!(list.len(),1);
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    if now%30>=27 {tokio::time::sleep(Duration::from_secs(30-now%30)).await;}
+    let result=f.coordinator.consume(&f.state,&prompt.request,&list[0].handle,false).await.unwrap();
+    assert!(result.username.is_empty() && result.password.is_empty());
+    assert_eq!(result.code.as_deref().unwrap().len(),6);
+    let prompt=f.coordinator.begin_card(&f.state,target,vec!["number".into(),"expiry".into()]).await.unwrap();
+    authenticate_fixture(&f).await;
+    let cards=f.coordinator.accounts(&f.state,&prompt.request,false).await.unwrap();
+    assert_eq!(cards.len(),1);
+    assert!(f.coordinator.consume(&f.state,&prompt.request,&cards[0].handle,false).await.is_err());
+    let card=f.coordinator.consume_card(&f.state,&prompt.request,&cards[0].handle).await.unwrap();
+    let reply=serde_json::to_value(&card).unwrap();
+    assert_eq!(reply["number"],"4111111111111111");
+    assert!(reply.get("cvc").is_none());
 }

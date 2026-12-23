@@ -44,6 +44,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Hash & MAC
 # ═══════════════════════════════════════════════════════
 sha3 = "0.10"                           # SHA3-256/512 — préféré pour vault PQC-native
+# Versions already resolved via ML-KEM/ML-DSA, with sponge state zeroization for X-Wing.
+sha3-zeroize = { package = "sha3", version = "=0.12.0", features = ["zeroize"] }
+shake = { version = "=0.1.0", features = ["zeroize"] }
 sha2 = "0.10"                           # SHA-256 — rétrocompatibilité
 hmac = "0.12"                           # HMAC pour intégrité vault header
 blake3 = "1.5"                          # Hachage rapide (intégrité fichiers)
@@ -67,7 +70,7 @@ subtle = "2.5"                          # Comparaison constant-time
 # Sérialisation
 # ═══════════════════════════════════════════════════════
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = "1.0.157"
 ciborium = "=0.2.2"                    # Standard WebAuthn attestation CBOR encoding
 url = "=2.5.7"                         # Same parser version as the desktop backend
 psl = "=2.1.264"                       # Public suffix boundary for RP IDs

@@ -1,3 +1,4 @@
+import { translate } from "../lib/language"
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Download, X } from 'lucide-react'
 import { Button, useToast } from '../design-system'
@@ -44,7 +45,7 @@ export function AndroidUpdater() {
 
       if (announced.current !== info.latestVersion) {
         announced.current = info.latestVersion
-        toast(`Nouvelle version ${info.latestVersion} disponible — téléchargement en arrière-plan…`, 'info')
+        toast(translate("Nouvelle version {0} disponible — téléchargement en arrière-plan…", info.latestVersion), 'info')
       }
       const result = androidStartDownload(info)
       if (result.startsWith('error:')) throw new Error(result.slice(6))
@@ -78,8 +79,8 @@ export function AndroidUpdater() {
     if (status.state !== 'downloading') return
     const interval = setInterval(() => {
       const s = refreshStatus()
-      if (s.state === 'ready') toast(`Mise à jour ${s.version} prête à être installée.`, 'success')
-      if (s.state === 'failed') toast(`Échec de la mise à jour : ${s.error ?? 'erreur inconnue'}`, 'error')
+      if (s.state === 'ready') toast(translate("Mise à jour {0} prête à être installée.", s.version), 'success')
+      if (s.state === 'failed') toast(translate("Échec de la mise à jour : {0}", s.error ?? translate("erreur inconnue")), 'error')
     }, POLL_INTERVAL_MS)
     return () => clearInterval(interval)
   }, [status.state, refreshStatus, toast])
@@ -87,9 +88,9 @@ export function AndroidUpdater() {
   const install = () => {
     const result = androidInstallUpdate()
     if (result === 'needs_permission') {
-      setHint('Autorisez FluXlock à installer des applications dans les réglages, puis revenez et appuyez de nouveau sur « Installer ».')
+      setHint(translate("Autorisez FluXlock à installer des applications dans les réglages, puis revenez et appuyez de nouveau sur « Installer »."))
     } else if (result.startsWith('error:')) {
-      toast(`Installation impossible : ${result.slice(6)}`, 'error')
+      toast(translate("Installation impossible : {0}", result.slice(6)), 'error')
       refreshStatus()
     } else {
       setHint(null)
@@ -111,18 +112,18 @@ export function AndroidUpdater() {
       <Download size={20} style={{ flexShrink: 0, color: 'var(--info)' }} />
       <div style={{ flex: 1, minWidth: 0, fontSize: 'var(--text-sm)' }}>
         {status.state === 'downloading' ? (
-          <>Téléchargement de la mise à jour {status.version}{percent !== null ? ` — ${percent} %` : '…'}</>
+          <>{translate("Téléchargement de la mise à jour") + " "}{status.version}{percent !== null ? ` — ${percent} %` : '…'}</>
         ) : (
           <>
-            <strong>Mise à jour {status.version} prête.</strong>
+            <strong>{translate("Mise à jour") + " "}{status.version}{" " + translate("prête.")}</strong>
             {hint && <div style={{ marginTop: 4, color: 'var(--text-secondary)' }}>{hint}</div>}
           </>
         )}
       </div>
-      {status.state === 'ready' && <Button size="sm" onClick={install}>Installer</Button>}
+      {status.state === 'ready' && <Button size="sm" onClick={install}>{translate("Installer")}</Button>}
       <button
         type="button"
-        aria-label="Masquer"
+        aria-label={translate("Masquer")}
         onClick={() => setDismissed(true)}
         className="updater-dismiss"
       >

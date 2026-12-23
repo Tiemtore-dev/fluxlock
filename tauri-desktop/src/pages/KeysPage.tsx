@@ -1,3 +1,4 @@
+import { translate } from "../lib/language"
 import { useState, useEffect, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -66,14 +67,14 @@ const IMPORT_ALGO_BY_TYPE: Record<string, { value: string; label: string }[]> = 
   opaque: [{ value: 'opaque', label: 'Contenu opaque (format non validé)' }],
 }
 const KEY_TYPES = [['api', 'Jeton API / local'], ['ssh', 'SSH'], ['signature', 'Signature'], ['encryption', 'Chiffrement / KEM']] as const
-const typeLabel = (kind: string) => kind === 'gpg' ? 'Ancien type GPG (format non qualifié)'
-  : kind === 'opaque' ? 'Contenu opaque (non validé)'
-  : KEY_TYPES.find(([value]) => value === kind)?.[1] ?? kind
+const typeLabel = (kind: string) => kind === 'gpg' ? translate("Ancien type GPG (format non qualifié)")
+  : kind === 'opaque' ? translate("Contenu opaque (non validé)")
+  : translate(KEY_TYPES.find(([value]) => value === kind)?.[1] ?? kind)
 const keyError = (error: unknown) => {
   const text = typeof error === 'string' ? error : error instanceof Error ? error.message : ''
   return ['Format de clé invalide ou paire incohérente', 'Combinaison de type et d\'algorithme non prise en charge',
     'Nom de clé invalide', 'Données de clé invalides ou trop volumineuses'].includes(text)
-    ? text : 'Impossible d’enregistrer ou d’ouvrir la clé. Vérifiez le coffre et réessayez.'
+    ? translate(text) : translate("Impossible d’enregistrer ou d’ouvrir la clé. Vérifiez le coffre et réessayez.")
 }
 
 /* ───── KeyDataViewer (reusable for SSH split keys) ───── */
@@ -83,17 +84,17 @@ function KeyDataViewer({ data, name, onCopy, allowPair = true }: { data: string;
     return (
       <div className="flex flex-col gap-4">
         <div>
-          <label className="block text-xs font-medium text-tx-secondary font-body mb-1">Clé privée</label>
+          <label className="block text-xs font-medium text-tx-secondary font-body mb-1">{translate("Clé privée")}</label>
           <div className="relative">
-            <textarea aria-label="Clé privée" readOnly rows={6} value={priv} className="w-full px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-mono text-sm resize-y outline-none focus:border-accent" />
-            <Button size="sm" className="mt-2" icon={Copy} onClick={() => onCopy(priv, name + ' (Private)')}>Copier</Button>
+            <textarea aria-label={translate("Clé privée")} readOnly rows={6} value={priv} className="w-full px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-mono text-sm resize-y outline-none focus:border-accent" />
+            <Button size="sm" className="mt-2" icon={Copy} onClick={() => onCopy(priv, name + ' (Private)')}>{translate("Copier")}</Button>
           </div>
         </div>
         <div>
-          <label className="block text-xs font-medium text-tx-secondary font-body mb-1">Clé publique</label>
+          <label className="block text-xs font-medium text-tx-secondary font-body mb-1">{translate("Clé publique")}</label>
           <div className="relative">
-            <textarea aria-label="Clé publique" readOnly rows={3} value={pub} className="w-full px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-mono text-sm resize-y outline-none focus:border-accent" />
-            <Button size="sm" className="mt-2" icon={Copy} onClick={() => onCopy(pub, name + ' (Public)')}>Copier</Button>
+            <textarea aria-label={translate("Clé publique")} readOnly rows={3} value={pub} className="w-full px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-mono text-sm resize-y outline-none focus:border-accent" />
+            <Button size="sm" className="mt-2" icon={Copy} onClick={() => onCopy(pub, name + ' (Public)')}>{translate("Copier")}</Button>
           </div>
         </div>
       </div>
@@ -101,10 +102,10 @@ function KeyDataViewer({ data, name, onCopy, allowPair = true }: { data: string;
   }
   return (
     <div>
-      <label className="block text-xs font-medium text-tx-secondary font-body mb-1">Données de la clé</label>
+      <label className="block text-xs font-medium text-tx-secondary font-body mb-1">{translate("Données de la clé")}</label>
       <div className="relative">
-        <textarea aria-label="Données de la clé" readOnly rows={8} value={data} className="w-full px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-mono text-sm resize-y outline-none focus:border-accent" />
-        <Button size="sm" className="mt-2" icon={Copy} onClick={() => onCopy(data, name)}>Copier</Button>
+        <textarea aria-label={translate("Données de la clé")} readOnly rows={8} value={data} className="w-full px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-mono text-sm resize-y outline-none focus:border-accent" />
+        <Button size="sm" className="mt-2" icon={Copy} onClick={() => onCopy(data, name)}>{translate("Copier")}</Button>
       </div>
     </div>
   )
@@ -188,14 +189,14 @@ export default function KeysPage() {
       if (!active()) return
       if (importing) {
         close()
-        toast('Clé importée', 'success')
+        toast(translate("Clé importée"), 'success')
       } else {
         const data = await keysSvc.decrypt(id)
         ensureCurrent()
         if (!active()) return
         setKeyName('')
         setRightPanel({ type: 'generated', name, data, expiresAt: Date.now() + 60_000 })
-        toast('Clé générée', 'success')
+        toast(translate("Clé générée"), 'success')
       }
     } catch (error) {
       if (active()) setOperationError(keyError(error))
@@ -208,9 +209,9 @@ export default function KeysPage() {
     mutationFn: (id: number) => keysSvc.delete(id),
     onSuccess: () => { 
       qc.invalidateQueries({ queryKey: ['secureKeys'] })
-      toast('Clé supprimée', 'success') 
+      toast(translate("Clé supprimée"), 'success')
     },
-    onError: (e) => toast('Erreur : ' + e, 'error'),
+    onError: (e) => toast(translate("Erreur : ") + e, 'error'),
   })
 
   const filtered = list.filter(k => k.key_name.toLowerCase().includes(search.toLowerCase()) || k.key_type.toLowerCase().includes(search.toLowerCase()))
@@ -219,9 +220,9 @@ export default function KeysPage() {
     if (expiresAt === null || Date.now() >= expiresAt) { close(); return }
     try {
       await copy(text)
-      if (mounted.current) toast('Clé copiée. Effacement automatique tenté dans 30 s.', 'success')
+      if (mounted.current) toast(translate("Clé copiée. Effacement automatique tenté dans 30 s."), 'success')
     } catch {
-      if (mounted.current) toast('La copie de la clé a échoué.', 'error')
+      if (mounted.current) toast(translate("La copie de la clé a échoué."), 'error')
     }
   }
 
@@ -236,14 +237,14 @@ export default function KeysPage() {
       ensureCurrent()
       if (active()) setRightPanel({ type: 'view', key: k, data, expiresAt: Date.now() + 60_000 })
     } catch {
-      if (active()) setOperationError('Impossible d’ouvrir la clé. Vérifiez le coffre et réessayez.')
+      if (active()) setOperationError(translate("Impossible d’ouvrir la clé. Vérifiez le coffre et réessayez."))
     } finally {
       if (active()) setPending(null)
     }
   }
 
   const handleDelete = (k: SecureKey) => {
-    if (confirm(`Supprimer "${k.key_name}" ?`)) { 
+    if (confirm(translate("Supprimer \"{0}\" ?", k.key_name))) {
       deleteMut.mutate(k.id)
       if (rightPanel?.type === 'view' && rightPanel.key.id === k.id) {
         close()
@@ -258,8 +259,8 @@ export default function KeysPage() {
     if (rightPanel.type === 'create') {
       const algoOptions = ALGO_OPTIONS_BY_TYPE[keyType] ?? ALGO_OPTIONS_BY_TYPE.api
       return (
-        <form onSubmit={(e) => { e.preventDefault(); if (!keyName.trim()) { toast('Nom requis', 'error'); return }; void saveKey(false) }} className="flex flex-col gap-5 h-full">
-          <Input label="Nom de la clé" value={keyName} onChange={e => setKeyName(e.target.value)} placeholder="Ex: GitHub SSH" required />
+        <form onSubmit={(e) => { e.preventDefault(); if (!keyName.trim()) { toast(translate("Nom requis"), 'error'); return }; void saveKey(false) }} className="flex flex-col gap-5 h-full">
+          <Input label={translate("Nom de la clé")} value={keyName} onChange={e => setKeyName(e.target.value)} placeholder={translate("Ex: GitHub SSH")} required />
           <div>
             <label htmlFor="generate-key-type" className="block text-xs font-medium text-tx-secondary font-body mb-1">Type</label>
             <select id="generate-key-type" value={keyType} onChange={e => {
@@ -267,23 +268,23 @@ export default function KeysPage() {
               setKeyType(nextType)
               setAlgorithm(DEFAULT_ALGO_BY_TYPE[nextType] ?? 'ChaCha20-Poly1305')
             }} className="w-full px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-body text-sm outline-none focus:border-accent">
-              {KEY_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              {KEY_TYPES.map(([value, label]) => <option key={value} value={value}>{translate(label)}</option>)}
             </select>
           </div>
           <div>
-            <label htmlFor="generate-key-algorithm" className="block text-xs font-medium text-tx-secondary font-body mb-1">Algorithme</label>
+            <label htmlFor="generate-key-algorithm" className="block text-xs font-medium text-tx-secondary font-body mb-1">{translate("Algorithme")}</label>
             <select id="generate-key-algorithm" value={algorithm} onChange={e => setAlgorithm(e.target.value)} className="w-full px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-body text-sm outline-none focus:border-accent">
               {algoOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                <option key={opt.value} value={opt.value}>{translate(opt.label)}</option>
               ))}
             </select>
-            <p className="mt-1 text-xs text-tx-muted font-body">Les clés sont chiffrées dans le coffre.</p>
-            {keyType === 'api' && <p className="mt-2 text-xs text-tx-secondary">La génération produit un jeton local ; elle ne crée pas une clé active chez un fournisseur.</p>}
-            {keyType === 'signature' && <p className="mt-2 text-xs text-tx-secondary">Paire de signature Ed25519 ou ML-DSA. Aucun certificat OpenPGP n’est créé.</p>}
+            <p className="mt-1 text-xs text-tx-muted font-body">{translate("Les clés sont chiffrées dans le coffre.")}</p>
+            {keyType === 'api' && <p className="mt-2 text-xs text-tx-secondary">{translate("La génération produit un jeton local ; elle ne crée pas une clé active chez un fournisseur.")}</p>}
+            {keyType === 'signature' && <p className="mt-2 text-xs text-tx-secondary">{translate("Paire de signature Ed25519 ou ML-DSA. Aucun certificat OpenPGP n’est créé.")}</p>}
           </div>
           <div className="flex gap-3 pt-2 mt-auto">
-            <Button type="submit" fullWidth loading={pending === 'create'}>Générer</Button>
-            <Button type="button" variant="secondary" fullWidth onClick={close}>Annuler</Button>
+            <Button type="submit" fullWidth loading={pending === 'create'}>{translate("Générer")}</Button>
+            <Button type="button" variant="secondary" fullWidth onClick={close}>{translate("Annuler")}</Button>
           </div>
         </form>
       )
@@ -291,8 +292,8 @@ export default function KeysPage() {
 
     if (rightPanel.type === 'import') {
       return (
-        <form onSubmit={(e) => { e.preventDefault(); if (!impName.trim() || !impData.trim()) { toast('Nom et données requis', 'error'); return }; void saveKey(true) }} className="flex flex-col gap-5 h-full">
-          <Input label="Nom" value={impName} onChange={e => setImpName(e.target.value)} placeholder="Ex: Ma clé SSH" required />
+        <form onSubmit={(e) => { e.preventDefault(); if (!impName.trim() || !impData.trim()) { toast(translate("Nom et données requis"), 'error'); return }; void saveKey(true) }} className="flex flex-col gap-5 h-full">
+          <Input label={translate("Nom")} value={impName} onChange={e => setImpName(e.target.value)} placeholder={translate("Ex: Ma clé SSH")} required />
           <div>
             <label htmlFor="import-key-type" className="block text-xs font-medium text-tx-secondary font-body mb-1">Type</label>
             <select id="import-key-type" value={impType} onChange={e => {
@@ -300,25 +301,25 @@ export default function KeysPage() {
               setImpType(kind)
               setImpAlgo(IMPORT_ALGO_BY_TYPE[kind]?.[0].value ?? 'opaque')
             }} className="w-full px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-body text-sm outline-none focus:border-accent">
-              {KEY_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              <option value="opaque">Autre format (non validé)</option>
+              {KEY_TYPES.map(([value, label]) => <option key={value} value={value}>{translate(label)}</option>)}
+              <option value="opaque">{translate("Autre format (non validé)")}</option>
             </select>
           </div>
           <div>
-            <label htmlFor="import-key-algorithm" className="block text-xs font-medium text-tx-secondary font-body mb-1">Algorithme d'origine</label>
+            <label htmlFor="import-key-algorithm" className="block text-xs font-medium text-tx-secondary font-body mb-1">{translate("Algorithme d'origine")}</label>
             <select id="import-key-algorithm" value={impAlgo} onChange={e => setImpAlgo(e.target.value)} className="w-full px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-body text-sm outline-none focus:border-accent">
-              {(IMPORT_ALGO_BY_TYPE[impType] ?? []).map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+              {(IMPORT_ALGO_BY_TYPE[impType] ?? []).map(({ value, label }) => <option key={value} value={value}>{translate(label)}</option>)}
             </select>
-            {impAlgo === 'opaque' ? <p className="mt-2 text-xs text-tx-secondary">Le contenu sera chiffré sans validation de format cryptographique.</p>
-              : <p className="mt-2 text-xs text-tx-secondary">Le format et la cohérence des parties publique et privée seront vérifiés. Un import invalide sera refusé.</p>}
+            {impAlgo === 'opaque' ? <p className="mt-2 text-xs text-tx-secondary">{translate("Le contenu sera chiffré sans validation de format cryptographique.")}</p>
+              : <p className="mt-2 text-xs text-tx-secondary">{translate("Le format et la cohérence des parties publique et privée seront vérifiés. Un import invalide sera refusé.")}</p>}
           </div>
           <div className="flex-1">
-            <label htmlFor="import-key-data" className="block text-xs font-medium text-tx-secondary font-body mb-1">Données de la clé</label>
-            <textarea id="import-key-data" value={impData} onChange={e => setImpData(e.target.value)} placeholder="Collez votre clé ici…" className="w-full h-[150px] px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-mono text-sm resize-y outline-none focus:border-accent" required />
+            <label htmlFor="import-key-data" className="block text-xs font-medium text-tx-secondary font-body mb-1">{translate("Données de la clé")}</label>
+            <textarea id="import-key-data" value={impData} onChange={e => setImpData(e.target.value)} placeholder={translate("Collez votre clé ici…")} className="w-full h-[150px] px-3 py-2.5 bg-input border border-bd rounded-lg text-tx-primary font-mono text-sm resize-y outline-none focus:border-accent" required />
           </div>
           <div className="flex gap-3 pt-2 mt-auto">
-            <Button type="submit" fullWidth loading={pending === 'import'}>Importer</Button>
-            <Button type="button" variant="secondary" fullWidth onClick={close}>Annuler</Button>
+            <Button type="submit" fullWidth loading={pending === 'import'}>{translate("Importer")}</Button>
+            <Button type="button" variant="secondary" fullWidth onClick={close}>{translate("Annuler")}</Button>
           </div>
         </form>
       )
@@ -328,16 +329,16 @@ export default function KeysPage() {
       return (
         <div className="flex flex-col gap-5 h-full">
           <div>
-            <label className="block text-xs font-medium text-tx-secondary font-body mb-1">Nom</label>
+            <label className="block text-xs font-medium text-tx-secondary font-body mb-1">{translate("Nom")}</label>
             <div className="px-3 py-2.5 bg-elevated rounded-lg text-tx-primary font-body font-semibold">{rightPanel.name}</div>
           </div>
           <KeyDataViewer data={rightPanel.data} name={rightPanel.name} onCopy={handleCopy} />
           <div className="flex items-start gap-2 p-3 bg-warning-muted border border-warning rounded-lg mt-2">
             <ShieldAlert size={16} className="text-warning shrink-0 mt-0.5" />
-            <span className="text-xs text-tx-primary font-body">Conservez une copie sécurisée si cette clé doit être utilisée hors du coffre.</span>
+            <span className="text-xs text-tx-primary font-body">{translate("Conservez une copie sécurisée si cette clé doit être utilisée hors du coffre.")}</span>
           </div>
           <div className="pt-2 mt-auto">
-            <Button fullWidth onClick={close}>J'ai sauvegardé ma clé</Button>
+            <Button fullWidth onClick={close}>{translate("J'ai sauvegardé ma clé")}</Button>
           </div>
         </div>
       )
@@ -348,7 +349,7 @@ export default function KeysPage() {
       return (
         <div className="flex flex-col gap-5 h-full">
           <div>
-            <label className="block text-xs font-medium text-tx-secondary font-body mb-1">Nom</label>
+            <label className="block text-xs font-medium text-tx-secondary font-body mb-1">{translate("Nom")}</label>
             <div className="px-3 py-2.5 bg-elevated border border-bd rounded-lg text-tx-primary font-body font-semibold">{k.key_name}</div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -360,41 +361,41 @@ export default function KeysPage() {
               </div>
             </div>
             <div>
-              <label className="block text-xs font-medium text-tx-secondary font-body mb-1">Algorithme</label>
+              <label className="block text-xs font-medium text-tx-secondary font-body mb-1">{translate("Algorithme")}</label>
               <div className="px-3 py-2.5 bg-elevated border border-bd rounded-lg text-tx-primary font-body">{k.algorithm}</div>
             </div>
           </div>
           <KeyDataViewer data={rightPanel.data} name={k.key_name} onCopy={handleCopy} allowPair={k.algorithm !== 'opaque' && k.key_type !== 'opaque'} />
           
           <div className="flex gap-3 pt-2 mt-auto">
-            <Button variant="danger" icon={Trash2} fullWidth onClick={() => handleDelete(k)}>Supprimer</Button>
-            <Button variant="secondary" fullWidth onClick={close}>Fermer</Button>
+            <Button variant="danger" icon={Trash2} fullWidth onClick={() => handleDelete(k)}>{translate("Supprimer")}</Button>
+            <Button variant="secondary" fullWidth onClick={close}>{translate("Fermer")}</Button>
           </div>
         </div>
       )
     }
   }
 
-  const dialogTitle = rightPanel?.type === 'create' ? 'Générer une clé'
-    : rightPanel?.type === 'import' ? 'Importer une clé'
-    : rightPanel?.type === 'generated' ? 'Clé générée' : 'Détails de la clé'
+  const dialogTitle = rightPanel?.type === 'create' ? translate("Générer une clé")
+    : rightPanel?.type === 'import' ? translate("Importer une clé")
+    : rightPanel?.type === 'generated' ? translate("Clé générée") : translate("Détails de la clé")
 
   return (
-    <WorkspacePage title="Clés cryptographiques" description="Générez, importez et consultez les clés enregistrées dans le coffre."
+    <WorkspacePage title={translate("Clés cryptographiques")} description={translate("Générez, importez et consultez les clés enregistrées dans le coffre.")}
       actions={<>
-        <Button variant="secondary" icon={Upload} onClick={() => openPanel({ type: 'import' })}>Importer une clé</Button>
-        <Button icon={Plus} onClick={() => openPanel({ type: 'create' })}>Générer une clé</Button>
+        <Button variant="secondary" icon={Upload} onClick={() => openPanel({ type: 'import' })}>{translate("Importer une clé")}</Button>
+        <Button icon={Plus} onClick={() => openPanel({ type: 'create' })}>{translate("Générer une clé")}</Button>
       </>}>
       <section className="workspace-panel workspace-stack collection-panel" aria-labelledby="key-list">
-        <h2 id="key-list">Clés enregistrées</h2>
-        <SearchBar value={search} onChange={setSearch} placeholder="Rechercher une clé…" />
+        <h2 id="key-list">{translate("Clés enregistrées")}</h2>
+        <SearchBar value={search} onChange={setSearch} placeholder={translate("Rechercher une clé…")} />
         {operationError && !rightPanel && <p role="alert" className="workspace-error">{operationError}</p>}
-        {isLoading ? <p role="status" className="workspace-label"><Spinner size={18} /> Chargement…</p> :
+        {isLoading ? <p role="status" className="workspace-label"><Spinner size={18} />{" " + translate("Chargement…")}</p> :
           isError ? <div className="workspace-stack">
-            <p role="alert" className="workspace-error">Impossible de charger les clés.</p>
-            <div><Button variant="secondary" onClick={() => void refetch()}>Réessayer</Button></div>
+            <p role="alert" className="workspace-error">{translate("Impossible de charger les clés.")}</p>
+            <div><Button variant="secondary" onClick={() => void refetch()}>{translate("Réessayer")}</Button></div>
           </div> : filtered.length === 0 ? (
-          <p className="workspace-empty">{search ? 'Aucune clé ne correspond à votre recherche.' : 'Générez ou importez votre première clé.'}</p>
+          <p className="workspace-empty">{search ? translate("Aucune clé ne correspond à votre recherche.") : translate("Générez ou importez votre première clé.")}</p>
         ) : (
           <ul className="workspace-list">
             {filtered.map((key) => (
@@ -405,7 +406,7 @@ export default function KeysPage() {
                   <span>{typeLabel(key.key_type)} · {key.algorithm}</span>
                 </div>
                 <Button variant="secondary" icon={Eye} size="sm" onClick={() => void handleReveal(key)}
-                  disabled={pending === 'reveal'} aria-label={`Consulter ${key.key_name}`}>Consulter</Button>
+                  disabled={pending === 'reveal'} aria-label={translate("Consulter {0}", key.key_name)}>{translate("Consulter")}</Button>
               </li>
             ))}
           </ul>

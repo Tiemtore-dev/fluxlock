@@ -122,13 +122,17 @@ func fluxlockCompatibilitySeal(
 func fluxlockCompatibilityOpen(
     _ input: UnsafePointer<UInt8>, _ inputLength: Int32,
     _ account: UnsafePointer<UInt8>, _ accountLength: Int32,
+    _ reason: UnsafePointer<UInt8>, _ reasonLength: Int32,
     _ output: UnsafeMutablePointer<UInt8>, _ capacity: Int32
 ) -> Int32 {
     guard (1...Int32(BiometricEnvelope.maximumEncodedLength)).contains(inputLength),
-          (1...128).contains(accountLength), capacity == BiometricEnvelope.vaultKeyLength else {
+          (1...128).contains(accountLength), (1...1024).contains(reasonLength),
+          capacity == BiometricEnvelope.vaultKeyLength,
+          let prompt = String(data: Data(bytes: reason, count: Int(reasonLength)), encoding: .utf8),
+          !prompt.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
         return CompatibilityError.invalidData.rawValue
     }
-    let context = contextForTouchID("Déverrouillez le coffre FluXlock avec Touch ID")
+    let context = contextForTouchID(prompt)
     defer { context.invalidate() }
     do {
         let encoded = Data(bytes: input, count: Int(inputLength))

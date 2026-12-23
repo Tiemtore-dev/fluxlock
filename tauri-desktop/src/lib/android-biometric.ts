@@ -1,3 +1,4 @@
+import { translate } from "./language"
 /**
  * Android biometric bridge — calls BiometricPrompt via the native JS interface
  * registered by BiometricBridge.kt.
@@ -58,7 +59,7 @@ window.__biometricResolve = (id: string, success: boolean, error: string) => {
   if (success) {
     cb.resolve(true)
   } else {
-    cb.reject(new Error(error || 'Authentification biométrique annulée'))
+    cb.reject(new Error(error || translate("Authentification biométrique annulée")))
   }
 }
 

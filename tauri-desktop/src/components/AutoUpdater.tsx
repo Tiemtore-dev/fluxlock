@@ -1,3 +1,4 @@
+import { translate } from "../lib/language"
 import { useEffect } from 'react'
 import { check } from '@tauri-apps/plugin-updater'
 import { useToast } from '../design-system/organisms'
@@ -20,7 +21,7 @@ export function AutoUpdater() {
         const update = await check()
         
         if (update && update.available && mounted) {
-          toast(`Téléchargement de la mise à jour ${update.version}...`, 'info')
+          toast(translate("Téléchargement de la mise à jour {0}...", update.version), 'info')
           
           let downloaded = 0
           let contentLength: number | undefined = 0
@@ -44,12 +45,12 @@ export function AutoUpdater() {
             })
 
             if (mounted) {
-              toast('Mise à jour installée avec succès. Veuillez redémarrer l\'application pour l\'appliquer.', 'success')
+              toast(translate("Mise à jour installée avec succès. Veuillez redémarrer l'application pour l'appliquer."), 'success')
             }
           } catch (installErr: any) {
             console.error('[Updater] Erreur lors de l\'installation de la mise à jour:', installErr)
             if (mounted) {
-              toast(`Échec de la mise à jour : ${installErr?.message || installErr}`, 'error')
+              toast(translate("Échec de la mise à jour : {0}", installErr?.message || installErr), 'error')
             }
           }
         }

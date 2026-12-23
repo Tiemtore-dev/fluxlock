@@ -1,3 +1,4 @@
+import { translate } from "../lib/language"
 import { useEffect, useState, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Button, Input } from '../design-system/atoms'
@@ -5,7 +6,7 @@ import { Button, Input } from '../design-system/atoms'
 export default function AutofillAuthPage() {
   const requestId = new URLSearchParams(location.search).get('request') || ''
   const [prompt, setPrompt] = useState<{
-    kind: 'fill' | 'fill_card' | 'fill_totp' | 'fill_profile' | 'save' | 'passkey' | 'pair'
+    kind: 'fill' | 'fill_card' | 'fill_totp' | 'fill_profile' | 'save' | 'passkey' | 'pair' | 'history'
     vault_name?: string
     origin?: string
     username?: string
@@ -109,31 +110,24 @@ export default function AutofillAuthPage() {
       <h1>FluXlock</h1>
       {prompt?.kind === 'pair' ? (
         <>
-          <h2>Connecter un navigateur</h2>
-          <p>Comparez cette empreinte avec celle affichée par votre extension. Confirmez seulement si elles sont identiques.</p>
+          <h2>{translate("Connecter un navigateur")}</h2>
+          <p>{translate("Comparez cette empreinte avec celle affichée par votre extension. Confirmez seulement si elles sont identiques.")}</p>
           <code style={{ overflowWrap: 'anywhere', fontSize: 18 }}>{prompt.fingerprint}</code>
-          <Button disabled={busy} onClick={() => void confirmPair()}>
-            Les empreintes sont identiques
-          </Button>
+          <Button disabled={busy} onClick={() => void confirmPair()}>{translate("Les empreintes sont identiques")}</Button>
         </>
       ) : prompt?.save_review ? (
         <section className="workspace-stack" aria-labelledby="save-review-title">
-          <h2 id="save-review-title">Choisir où enregistrer cette saisie</h2>
-          <p>
-            Coffre : <strong>{prompt.vault_name}</strong>
+          <h2 id="save-review-title">{translate("Choisir où enregistrer cette saisie")}</h2>
+          <p>{translate("Coffre :") + " "}<strong>{prompt.vault_name}</strong>
           </p>
-          <p>
-            Site de la saisie :{' '}
+          <p>{translate("Site de la saisie :")}{' '}
             <strong dir="ltr" style={{ overflowWrap: 'anywhere' }}>
               {prompt.origin}
             </strong>
           </p>
-          <p>
-            Compte : <strong style={{ overflowWrap: 'anywhere' }}>{prompt.username || 'Sans identifiant'}</strong>
+          <p>{translate("Compte :") + " "}<strong style={{ overflowWrap: 'anywhere' }}>{prompt.username || translate("Sans identifiant")}</strong>
           </p>
-          <p>
-            Vérifiez que le site a accepté votre nouveau mot de passe. Choisissez une fiche à mettre à jour ou créez-en une nouvelle. Cette autorisation expire après 30 secondes.
-          </p>
+          <p>{translate("Vérifiez que le site a accepté votre nouveau mot de passe. Choisissez une fiche à mettre à jour ou créez-en une nouvelle. Cette autorisation expire après 30 secondes.")}</p>
           <div className="native-save-candidates">
             {(prompt.save_candidates || []).map((candidate) => (
               <Button
@@ -144,55 +138,51 @@ export default function AutofillAuthPage() {
                 style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'start' }}
                 onClick={() => void commitSave(candidate.handle)}
               >
-                <span style={{ display: 'block' }}>Mettre à jour « {candidate.title} »</span>
+                <span style={{ display: 'block' }}>{translate("Mettre à jour « {0} »", candidate.title)}</span>
                 <span style={{ display: 'block', fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>{candidate.hint}</span>
               </Button>
             ))}
           </div>
-          <Button disabled={busy} onClick={() => void commitSave('create')}>
-            Créer une nouvelle fiche
-          </Button>
-          <p>Seul le mot de passe de la fiche choisie sera remplacé.</p>
+          {!prompt.save_candidates?.length && (
+            <Button disabled={busy} onClick={() => void commitSave('create')}>{translate("Créer une nouvelle fiche")}</Button>
+          )}
+          <p>{translate("Seul le mot de passe de la fiche choisie sera remplacé.")}</p>
         </section>
       ) : prompt ? (
         <form className="workspace-stack" onSubmit={submit}>
           <h2>
-            {prompt.kind === 'save'
-              ? 'Enregistrer ce mot de passe dans FluXlock'
+            {prompt.kind === 'history'
+              ? translate("Consulter l’historique local")
+              : prompt.kind === 'save'
+              ? translate("Enregistrer ce mot de passe dans FluXlock")
               : prompt.kind === 'passkey'
                 ? prompt.passkey_mode === 'create'
-                  ? 'Créer une passkey pour ce site'
-                  : 'Autoriser une connexion par passkey'
+                  ? translate("Créer une passkey pour ce site")
+                  : translate("Autoriser une connexion par passkey")
                 : prompt.kind === 'fill_card'
-                  ? 'Autoriser une carte bancaire'
+                  ? translate("Autoriser une carte bancaire")
                   : prompt.kind === 'fill_totp'
-                    ? 'Autoriser un code 2FA TOTP'
+                    ? translate("Autoriser un code 2FA TOTP")
                     : prompt.kind === 'fill_profile'
-                      ? 'Autoriser un profil d’adresse'
-                      : 'Autoriser un remplissage'}
+                      ? translate("Autoriser un profil d’adresse")
+                      : translate("Autoriser un remplissage")}
           </h2>
-          <p>
-            Coffre : <strong>{prompt.vault_name}</strong>
+          <p>{translate("Coffre :") + " "}<strong>{prompt.vault_name}</strong>
           </p>
           {prompt.kind === 'passkey' && (
-            <p>
-              Domaine de la passkey : <strong>{prompt.rp_id}</strong>
+            <p>{translate("Domaine de la passkey :") + " "}<strong>{prompt.rp_id}</strong>
             </p>
           )}
-          <p>
-            Site exact : <strong style={{ overflowWrap: 'anywhere' }}>{prompt.origin}</strong>
+          <p>{translate("Site exact :") + " "}<strong style={{ overflowWrap: 'anywhere' }}>{prompt.origin}</strong>
           </p>
           {(prompt.kind === 'save' || prompt.kind === 'passkey') && prompt.username && (
-            <p>
-              Compte : <strong style={{ overflowWrap: 'anywhere' }}>{prompt.username}</strong>
+            <p>{translate("Compte :") + " "}<strong style={{ overflowWrap: 'anywhere' }}>{prompt.username}</strong>
             </p>
           )}
-          <p>
-            Confirmez une seule fois votre identité : cette fenêtre se fermera immédiatement et toute la suite s’affichera directement dans votre extension navigateur.
-          </p>
+          <p>{translate("Confirmez une seule fois votre identité : cette fenêtre se fermera immédiatement et toute la suite s’affichera directement dans votre extension navigateur.")}</p>
           {prompt.kind === 'save' && (
             <Input
-              label="Identifiant à enregistrer"
+              label={translate("Identifiant à enregistrer")}
               autoComplete="off"
               maxLength={1024}
               value={saveUsername ?? prompt.username ?? ''}
@@ -200,8 +190,10 @@ export default function AutofillAuthPage() {
               onChange={(event) => setSaveUsername(event.target.value)}
             />
           )}
+          {prompt.kind === 'history' && <p>{translate("Autorisez la consultation des mots de passe générés et brouillons locaux de cette origine.")}</p>}
+          {prompt.kind === 'fill' && prompt.username && <p>{translate("Compte choisi") + " "}<strong>{prompt.username}</strong></p>}
           <Input
-            label="Mot de passe maître"
+            label={translate("Mot de passe maître")}
             type="password"
             autoComplete="off"
             autoFocus
@@ -210,24 +202,18 @@ export default function AutofillAuthPage() {
             disabled={busy}
             onChange={(event) => setPassword(event.target.value)}
           />
-          <Button type="submit" loading={busy} disabled={!password}>
-            Valider et continuer dans le navigateur
-          </Button>
-          <Button type="button" variant="secondary" disabled={busy} onClick={() => void authenticate(true)}>
-            Utiliser la biométrie de l’appareil
-          </Button>
+          <Button type="submit" loading={busy} disabled={!password}>{translate("Valider et continuer dans le navigateur")}</Button>
+          <Button type="button" variant="secondary" disabled={busy} onClick={() => void authenticate(true)}>{translate("Utiliser la biométrie de l’appareil")}</Button>
         </form>
       ) : (
-        <p role="status">Vérification de la demande…</p>
+        <p role="status">{translate("Vérification de la demande…")}</p>
       )}
       {error && (
         <p role="alert" className="workspace-error">
-          {error}
+          {translate(error)}
         </p>
       )}
-      <Button variant="secondary" disabled={busy} onClick={() => void cancel()}>
-        Annuler
-      </Button>
+      <Button variant="secondary" disabled={busy} onClick={() => void cancel()}>{translate("Annuler")}</Button>
     </main>
   )
 }

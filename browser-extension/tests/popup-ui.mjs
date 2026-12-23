@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../dist/', import.meta.url))
 const output = process.env.FLUXLOCK_UI_OUTPUT || '/private/tmp/fluxlock-extension-redesign'
 await mkdir(output, { recursive: true })
 const browser = await chromium.launch({ headless: true, executablePath: process.env.FLUXLOCK_BROWSER_EXECUTABLE })
-const states = ['idle', 'connecting', 'pairing', 'paired', 'auth_required', 'ready', 'save_review', 'card_copy', 'filled', 'saved', 'generated', 'consuming', 'passkey_armed', 'passkey_created', 'passkey_authenticated', 'totp_filled', 'totp_copied', 'empty', 'expired', 'error']
+const states = ['idle', 'connecting', 'pairing', 'paired', 'auth_required', 'ready', 'save_review', 'card_copy', 'filled', 'saved', 'generated', 'consuming', 'passkey_armed', 'passkey_created', 'passkey_authenticated', 'passkey_offer', 'login_offer', 'history_ready', 'mapping_edit', 'totp_filled', 'totp_copied', 'empty', 'expired', 'error']
 const errors = [], contrastResults = [], dimensions = []
 try {
   const context = await browser.newContext({ reducedMotion: 'reduce' })
@@ -54,9 +54,15 @@ try {
       for (const state of states) {
         await load(state, width, scheme)
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${state}/${scheme}/${width}: horizontal overflow`)
-        assert.equal(await page.locator('input[type=password]').count(), 0)
+        // Local history has a readonly secret output that must stay empty
+        // and hidden outside the explicitly authorized history view.
+        assert.equal(await page.locator('input[type=password]:not(#history-secret)').count(), 0)
+        assert.equal(await page.locator('#history-secret').isVisible(), false)
+        assert.equal(await page.locator('#history-secret').inputValue(), '')
+        assert.equal(await page.locator('#history-secret').evaluate(input => input.readOnly), true)
         assert.equal(await page.locator('.brand img').evaluate((img) => img.complete && img.naturalWidth > 0), true)
         assert.equal(await page.locator('#origin').innerText(), 'https://xn--bcher-kva.example.test')
+        if (state === 'passkey_offer') assert.equal(await page.locator('#accept-passkey-offer').isVisible(), true)
         if (state === 'ready') {
           assert.equal(await page.locator('.account-button').count(), 10)
           assert.equal(await page.locator('#accounts img').count(), 0)

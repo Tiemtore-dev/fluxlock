@@ -27,10 +27,21 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 enum Request {
     Begin {
         target: Target,
+        #[serde(default)]
+        totp: bool,
+        #[serde(default)]
+        save: bool,
     },
+    TotpAvailable { target: Target },
+    PasskeyAvailable { target: Target, mode: String, options_json: String },
+    BeginPasskey { target: Target, mode: String, options_json: String },
+    BeginCard { target: Target, fields: Vec<String> },
+    ConsumeCard { request: String, handle: String },
+    CompletePasskey { request: String, mode: String, #[serde(default)] handle: Option<String>, options_json: String, client_data_hash: String },
     Authenticate {
         request: String,
     },
+    AuthenticateBiometric { request: String },
     Accounts {
         request: String,
         enroll: bool,
@@ -40,10 +51,22 @@ enum Request {
         handle: String,
         consent: bool,
     },
+    CommitSave { request: String, selection: String, username: String },
     Cancel {
         request: String,
     },
 }
+fn schedule_expiry(id: &str) {
+    let id = id.to_owned();
+    runtime().spawn(async move {
+        let state = shared_state(&crate::config::Config::from_env());
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if state.autofill.coordinator.expire(state, &id).await { break; }
+        }
+    });
+}
+
 async fn execute(
     root: &str,
     request: Request,
@@ -51,7 +74,7 @@ async fn execute(
 ) -> Result<Zeroizing<String>, String> {
     let state = shared_state(&crate::config::Config::from_env());
     let c = &state.autofill.coordinator;
-    if let Request::Begin { .. } = &request {
+    if matches!(&request, Request::Begin { .. } | Request::TotpAvailable { .. } | Request::PasskeyAvailable { .. } | Request::BeginPasskey { .. } | Request::BeginCard { .. }) {
         let _life = state.auth_lifecycle.write().await;
         if state.vault_catalog.lock().await.is_none() {
             let path = std::path::Path::new(root);
@@ -63,28 +86,37 @@ async fn execute(
     }
     let result = Zeroizing::new(
         match request {
-            Request::Begin { target } => {
-                let prompt = c.begin(state, target).await?;
-                let id = prompt.request.clone();
-                runtime().spawn(async move {
-                    loop {
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                        if shared_state(&crate::config::Config::from_env())
-                            .autofill
-                            .coordinator
-                            .expire(state, &id)
-                            .await
-                        {
-                            break;
-                        }
-                    }
-                });
+            Request::TotpAvailable { target } => serde_json::to_string(&c.totp_available(state, &target).await?),
+            Request::PasskeyAvailable { target, mode, options_json } => serde_json::to_string(&c.passkey_available(state, &target, &mode, &options_json).await?),
+            Request::BeginCard { target, fields } => {
+                let prompt=c.begin_card(state,target,fields).await?;
+                schedule_expiry(&prompt.request);
+                serde_json::to_string(&prompt)
+            }
+            Request::ConsumeCard { request, handle } => serde_json::to_string(&c.consume_card(state,&request,&handle).await?),
+            Request::BeginPasskey { target, mode, options_json } => {
+                let prompt = c.begin_passkey(state, target, &mode, &options_json).await?;
+                schedule_expiry(&prompt.request);
+                serde_json::to_string(&prompt)
+            }
+            Request::CompletePasskey { request, mode, handle, options_json, client_data_hash } => {
+                let hash: [u8; 32] = hex::decode(client_data_hash).map_err(|_| invalid())?.try_into().map_err(|_| invalid())?;
+                serde_json::to_string(&c.complete_passkey(state, &request, &mode, handle.as_deref(), &options_json, hash).await?)
+            }
+            Request::Begin { target, totp, save } => {
+                let prompt = c.begin_action(state, target, totp, save).await?;
+                schedule_expiry(&prompt.request);
                 serde_json::to_string(&prompt)
             }
             Request::Authenticate { request } => {
                 let text = std::str::from_utf8(&password).map_err(|_| invalid())?;
                 c.authenticate(state, &request, Zeroizing::new(text.to_owned()))
                     .await?;
+                Ok("null".into())
+            }
+            Request::AuthenticateBiometric { request } => {
+                let text = std::str::from_utf8(&password).map_err(|_| invalid())?;
+                c.authenticate_biometric(state, &request, Zeroizing::new(text.to_owned())).await?;
                 Ok("null".into())
             }
             Request::Accounts { request, enroll } => {
@@ -94,7 +126,19 @@ async fn execute(
                 request,
                 handle,
                 consent,
-            } => serde_json::to_string(&c.consume(state, &request, &handle, consent).await?),
+            } => {
+                let credential = c.consume(state, &request, &handle, consent).await?;
+                if let Some(code) = credential.code.as_deref() {
+                    #[derive(Serialize)]
+                    struct Code<'a> { code: &'a str }
+                    serde_json::to_string(&Code { code })
+                } else { serde_json::to_string(&credential) }
+            },
+            Request::CommitSave { request, selection, username } => {
+                let text = std::str::from_utf8(&password).map_err(|_| invalid())?;
+                c.commit_save(state, &request, &selection, &username, Zeroizing::new(text.to_owned())).await?;
+                Ok("null".into())
+            }
             Request::Cancel { request } => {
                 c.cancel_request(state, &request).await;
                 Ok("null".into())
@@ -122,7 +166,7 @@ pub extern "system" fn Java_com_fluxlock_app_autofill_NativeVault_exchange(
                 .call_method(&input, "length", "()I", &[])
                 .and_then(|v| v.i())
                 .map_err(|_| invalid())?
-                > 8192
+                > 32768
                 || env
                     .call_method(&directory, "length", "()I", &[])
                     .and_then(|v| v.i())

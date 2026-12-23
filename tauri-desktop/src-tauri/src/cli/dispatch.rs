@@ -747,11 +747,15 @@ pub async fn dispatch(
         Action::BackupRestore {
             path,
             archive_password,
+            mode,
+            new_vault_name,
         } => {
             let path = source(path)?;
             json(
                 native::backup::restore_backup_service(
                     native::RestoreBackupRequest {
+                        mode: *mode,
+                        new_vault_name: new_vault_name.clone(),
                         backup_path: path.to_str().ok_or("Chemin non UTF-8")?.into(),
                         current_password: std::mem::take(&mut request.password),
                         master_password: std::mem::take(archive_password),
@@ -771,11 +775,16 @@ pub async fn dispatch(
             let mut record = SecretValue(record.clone());
             crate::sync_journal::wipe_json(&mut record.0["master_password"]);
             record.0["master_password"] = std::mem::take(&mut request.password).into();
-            json(native::import_passwords_csv_service(parse(&record.0)?, state, context).await?)
+            if record.0.get("archive_base64").is_some() {
+                json(native::import_vault_archive_service(parse(&record.0)?, state, context).await?)
+            } else {
+                json(native::import_passwords_csv_service(parse(&record.0)?, state, context).await?)
+            }
         }
-        Action::CsvExport { .. } => {
+        Action::CsvExport { record } => {
             let mut result = native::export_passwords_csv_service(
                 native::ExportCsvRequest {
+                    confirm_plaintext: record["confirm_plaintext"].as_bool().unwrap_or(false),
                     master_password: Some(std::mem::take(&mut request.password)),
                 },
                 state,

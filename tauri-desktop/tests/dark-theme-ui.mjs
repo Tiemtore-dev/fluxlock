@@ -60,6 +60,7 @@ function fixture() {
         case 'autofill_settings': return { enabled: true, listening: true, native_host_installed: true, extension_id: 'a'.repeat(32), profiles: [{ public: 'b'.repeat(64), name: 'Brave de test' }] }
         case 'ssh_agent_status': return { running: false, keys: [], requests: [], forwarding: false }
         case 'cli_service_status': return { enabled: false, running: false, bundled_available: true, command_installed: false }
+        case 'group_status': return { group:'11111111-1111-4111-8111-111111111111',governed:false,own_key:'self',role:'legacy',creator:null,can_create:false,members:[],incoming:[],join:null,migration:null,notice:null }
         case 'content_sync_status': return { space: 'groupe-synthetique', peers: [], versions: 2, pending: 0, receiving: 0, conflicts: 0 }
         case 'transfer_get_sync_settings': return { enabled: false, devices: [], device_verifying_key: 'synthetic-device' }
         case 'transfer_get_visibility': return false
@@ -238,10 +239,10 @@ try {
     await capture('note-delete')
     await page.keyboard.press('Escape')
     await navigate('/passwords', 'Mots de passe')
-    for (const button of ['Importer un CSV', 'Exporter un CSV', 'Modifier Messagerie de test']) {
+    for (const button of ['Importer des données', 'Exporter un CSV', 'Modifier Messagerie de test']) {
       await page.getByRole('button', { name: button, exact: true }).click()
       await page.getByRole('dialog').waitFor()
-      await capture(button === 'Importer un CSV' ? 'csv-import' : button === 'Exporter un CSV' ? 'csv-export' : 'password-edit')
+      await capture(button === 'Importer des données' ? 'csv-import' : button === 'Exporter un CSV' ? 'csv-export' : 'password-edit')
       await page.keyboard.press('Escape')
     }
     await navigate('/identities', 'Documents d’identité')
@@ -272,7 +273,7 @@ try {
     await page.getByRole('button', { name: 'Retour', exact: true }).click()
     await page.getByRole('button', { name: 'Saisir un code d’appairage', exact: true }).click()
     await capture('pair-join')
-    await page.getByText('Découverte et pairs de confiance', { exact: true }).click()
+    await page.getByText('Découverte locale', { exact: true }).click()
     await capture('transfer-discovery')
     await navigate('/reset-vault', 'Réinitialiser le coffre')
     await page.getByRole('button', { name: 'Continuer vers la confirmation' }).click()

@@ -56,6 +56,34 @@ try {
     } finally { noise?.clear(); first.privateKey.fill(0); second.privateKey.fill(0); await resetIdentity() }
   })
   assert.deepEqual(result, { same: true, unpaired: true, privateLength: 64, handshakeLength: 1240, extractable: false, algorithm: 'AES-GCM', wrappedLength: 80, manifest: 3 })
+  // Migrate an existing preference object without an accent.
+  await worker.evaluate(() => chrome.storage.local.set({ preferences: { appearance: 'dark', biometric: false, generatorMode: 'alphanumeric', generatorLength: 40 } }))
+  await page.waitForFunction(() => document.querySelector('#appearance').value === 'dark')
+  assert.equal(await page.locator('#accent-color').inputValue(), 'default')
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--bg-surface').trim() === '#1c222a')
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#dbc295')
+
+  // A second extension page exercises the same storage events as the side panel.
+  const side = await context.newPage()
+  await side.goto(worker.url().replace(/worker\.js$/u, 'popup.html?context=sidepanel'))
+  await side.waitForFunction(() => document.documentElement.classList.contains('dark'))
+  for (const [accent, color] of [['ocean', '#9ac9e3'], ['amethyst', '#c4b5e5'], ['sunset', '#e5b39b'], ['default', '#dbc295']]) {
+    await page.locator('#accent-color').selectOption(accent)
+    await page.waitForFunction((color) => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === color, color)
+    await side.waitForFunction(({ accent, color }) => document.querySelector('#accent-color').value === accent && getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === color, { accent, color })
+  }
+  await side.locator('#accent-color').selectOption('amethyst')
+  await page.waitForFunction(() => document.querySelector('#accent-color').value === 'amethyst')
+  await page.reload()
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'amethyst')
+  assert.equal(await page.locator('#accent-color').inputValue(), 'amethyst')
+  assert.deepEqual(await worker.evaluate(async () => (await chrome.storage.local.get('preferences')).preferences), {
+    appearance: 'dark', accentColor: 'amethyst', biometric: false, generatorMode: 'alphanumeric', generatorLength: 40,
+  })
+  await worker.evaluate(() => chrome.storage.local.set({ preferences: { appearance: 'invalid', accentColor: 'invalid' } }))
+  await page.waitForFunction(() => document.querySelector('#appearance').value === 'system' && document.querySelector('#accent-color').value === 'default' && !document.documentElement.hasAttribute('data-theme'))
+  await side.waitForFunction(() => !document.documentElement.hasAttribute('data-theme'))
+  await side.close()
   await page.locator('#appearance').selectOption('dark')
   await page.waitForFunction(() => document.documentElement.classList.contains('dark'))
   await page.reload()
@@ -67,6 +95,7 @@ try {
   }
   await page.locator('#appearance').selectOption('light')
   await page.waitForFunction(() => !document.documentElement.classList.contains('dark'))
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bg-surface').trim()), '#ffffff')
   await page.locator('#connection > summary').click()
   await page.locator('#biometric').check()
   await page.reload()

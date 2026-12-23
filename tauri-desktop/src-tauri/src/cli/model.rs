@@ -102,6 +102,10 @@ pub enum Action {
     BackupRestore {
         path: String,
         archive_password: String,
+        #[serde(default)]
+        mode: crate::commands::RestoreMode,
+        #[serde(default)]
+        new_vault_name: Option<String>,
     },
     BackupInspect {
         path: String,

@@ -7,6 +7,21 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.8.0] - 2026-12-23
+
+### Interface et extension 0.7.0
+
+- Choix Français / English dans les paramètres de l’application, conservé sur l’appareil.
+- Palette claire et sombre commune à l’application et à l’extension, avec quatre couleurs d’accent et préférences persistantes.
+- Amélioration des parcours de remplissage navigateur, passkeys et Android.
+
+### Coffre et sauvegardes
+
+- Dossiers et sous-dossiers, import de formats de coffres supplémentaires et association des pièces jointes.
+- Sauvegardes distantes multi-destinations, modes manuels, incrémentaux et complets quotidiens.
+- Administration des groupes de synchronisation, appairage et transferts par QR, partage chiffré sélectif par identité ou token.
+- Évolutions cryptographiques et de compatibilité des imports et partages.
+
 ## [2.7.1] - 2026-12-04
 
 ### Synchronisation

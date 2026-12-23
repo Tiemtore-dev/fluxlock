@@ -1,3 +1,4 @@
+import { translate } from "./language"
 import { invoke as tauriInvoke, type InvokeArgs } from '@tauri-apps/api/core'
 
 export interface VaultDescriptor {
@@ -25,7 +26,7 @@ export function captureVaultContext() {
   const token = sessionToken
   return () => {
     if (!id || selectedVault?.id !== id || sessionToken !== token) {
-      throw new Error('Le coffre ou la session a changé. Relancez cette action.')
+      throw new Error(translate("Le coffre ou la session a changé. Relancez cette action."))
     }
   }
 }
@@ -40,13 +41,13 @@ export async function invoke<T>(command: string, args?: InvokeArgs): Promise<T> 
   if (globalCommands.has(command)) return tauriInvoke<T>(command, args)
   const vault = selectedVault
   const token = sessionToken
-  if (!vault) throw new Error('Sélectionnez un coffre pour continuer.')
+  if (!vault) throw new Error(translate("Sélectionnez un coffre pour continuer."))
   const result = await tauriInvoke<T>(command, {
     ...args,
     context: { vault_id: vault.id, token },
   })
   if (selectedVault?.id !== vault.id || sessionToken !== token) {
-    throw new Error('Le coffre ou la session a changé. Relancez cette action.')
+    throw new Error(translate("Le coffre ou la session a changé. Relancez cette action."))
   }
   return result
 }

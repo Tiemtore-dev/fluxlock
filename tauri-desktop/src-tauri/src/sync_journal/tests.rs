@@ -297,7 +297,7 @@ async fn standalone_totp_and_note_survive_native_rebinding() {
     let mut a = Device::new(3).await;
     let mut b = Device::new(4).await;
     a.connect(&mut b).await;
-    a.write("totp_entries",serde_json::json!({"issuer":"Fixture","account":"synthetic","secret_uri":"otpauth://totp/Fixture:synthetic?secret=JBSWY3DPEHPK3PXP&issuer=Fixture","algorithm":"SHA1","digits":6,"period":30}),None).await;
+    let otp = a.write("totp_entries",serde_json::json!({"issuer":"Fixture","account":"synthetic","secret_uri":"otpauth://totp/Fixture:synthetic?secret=JBSWY3DPEHPK3PXP&issuer=Fixture","algorithm":"SHA1","digits":6,"period":30}),None).await;
     let mut tx = a.db.pool.begin().await.unwrap();
     let id = crate::commands::notes::sync_write(
         &mut tx,
@@ -311,6 +311,9 @@ async fn standalone_totp_and_note_survive_native_rebinding() {
     .await
     .unwrap();
     finish_note(&mut tx, 1, id).await.unwrap();
+    let folder = crate::folder_store::ensure_path(&mut tx, &a.key, 1, &["Codes et notes"]).await.unwrap().unwrap();
+    crate::folder_store::assign(&mut tx, &a.key, 1, "totp_entries", otp, Some(&folder)).await.unwrap();
+    crate::folder_store::assign(&mut tx, &a.key, 1, "secure_notes", id, Some(&folder)).await.unwrap();
     tx.commit().await.unwrap();
     a.send(&b).await;
     let raw: String = sqlx::query_scalar(&format!(
@@ -328,6 +331,11 @@ async fn standalone_totp_and_note_survive_native_rebinding() {
         .await
         .unwrap();
     assert_eq!(count, 1);
+    crate::folder_store::validate_restored(&b.db, &b.key, 1).await.unwrap();
+    for table in ["totp_entries", "secure_notes"] {
+        let assigned: String = sqlx::query_scalar(&format!("SELECT folder_id FROM {table}")).fetch_one(&b.db.pool).await.unwrap();
+        assert_eq!(assigned, folder);
+    }
 }
 
 impl Device {
@@ -337,6 +345,7 @@ impl Device {
         let mut store = crate::transfer::trust_store::TrustStore::load(self._dir.path()).unwrap();
         store.unlock(&self.key).unwrap();
         crate::transfer::registry_sync::RegistrySync {
+            group: Default::default(),
             trust_store: Arc::new(tokio::sync::Mutex::new(store)),
             session_token: token.clone(),
             isolation: isolation.clone(),
@@ -739,12 +748,22 @@ async fn cards_documents_keys_and_passkeys_are_decrypted_by_independent_destinat
     crate::passkey_service::commit_registration(&a.db, 1, stage)
         .await
         .unwrap();
+    a.write("autofill_profiles", serde_json::json!({"title":"Profil fixture","given_name":"Synthetic","email":"fixture@example.test"}),None).await;
+    let mut tx = a.db.pool.begin().await.unwrap();
+    let folder = crate::folder_store::ensure_path(&mut tx, &a.key, 1, &["Données personnelles"]).await.unwrap().unwrap();
+    for table in ["payment_cards","identity_documents","secure_keys","passkeys","autofill_profiles"] {
+        let id: i64 = sqlx::query_scalar(&format!("SELECT id FROM {table}")).fetch_one(&mut *tx).await.unwrap();
+        crate::folder_store::assign(&mut tx, &a.key, 1, table, id, Some(&folder)).await.unwrap();
+    }
+    tx.commit().await.unwrap();
     a.send(&b).await;
+    crate::folder_store::validate_restored(&b.db, &b.key, 1).await.unwrap();
     for table in [
         "payment_cards",
         "identity_documents",
         "secure_keys",
         "passkeys",
+        "autofill_profiles",
     ] {
         let raw: String = sqlx::query_scalar(&format!(
             "SELECT {} FROM {table} n",
@@ -753,13 +772,15 @@ async fn cards_documents_keys_and_passkeys_are_decrypted_by_independent_destinat
         .fetch_one(&b.db.pool)
         .await
         .unwrap();
-        let raw = serde_json::from_str(&raw).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(raw["folder_id"].as_str(), Some(folder.as_str()));
         let plain = crate::sync_portable::decode(table, &raw, &b.key).unwrap();
         match table {
             "payment_cards" => assert_eq!(plain.0["card_number"], "4111111111111111"),
             "identity_documents" => assert_eq!(plain.0["document_number"], "SYNTHETIC"),
             "secure_keys" => assert_eq!(plain.0["key_data"], "synthetic-api-key"),
             "passkeys" => assert_eq!(plain.0["rp_id"], "example.test"),
+            "autofill_profiles" => assert_eq!(plain.0["title"], "Profil fixture"),
             _ => unreachable!(),
         };
     }
@@ -945,4 +966,94 @@ async fn legacy_vault_keys_blank_totp_and_device_bound_passkeys_do_not_block_rep
     // Local source metadata on device A remains untouched ("RSA-4096").
     let src_keys = a.db.get_secure_keys(1).await.unwrap();
     assert_eq!(src_keys[0].algorithm, "RSA-4096");
+}
+
+#[tokio::test]
+async fn real_tls_sync_preserves_folder_hierarchy_membership_and_deletions() {
+    let mut a = Device::new(81).await;
+    let mut b = Device::new(82).await;
+    a.connect(&mut b).await;
+    // Distinct local record IDs and master keys must not affect folder identity.
+    sqlx::query("INSERT INTO sqlite_sequence(name,seq) VALUES('passwords',100)")
+        .execute(&b.db.pool).await.unwrap();
+    let id = a.write("passwords", password("folder fixture"), None).await;
+    let path = a.files.join("folder-fixture.senc");
+    let (size, hash) = crate::commands::files::publish_new_file(&path, |writer| {
+        crate::crypto::encrypt_file_stream_with_hash(&a.key, &mut &b"fixture attachment"[..], writer, 0).map_err(|e| e.to_string())
+    }).unwrap();
+    let file_id = crate::file_catalog::create(&a.db, &a.key, 1, "fixture.txt", path.to_str().unwrap(),
+        size as i64, None, Some(&hash)).await.unwrap();
+    let mut tx = a.db.pool.begin().await.unwrap();
+    let note_id = crate::commands::notes::sync_write(&mut tx, &a.key, 1, None, "Fixture", "Note fixture", Some(file_id)).await.unwrap();
+    finish_note(&mut tx, 1, note_id).await.unwrap();
+    let child = crate::folder_store::ensure_path(&mut tx, &a.key, 1, &["Work", "Project"]).await.unwrap().unwrap();
+    let empty = crate::folder_store::ensure_path(&mut tx, &a.key, 1, &["Work", "Empty"]).await.unwrap().unwrap();
+    crate::folder_store::assign(&mut tx, &a.key, 1, "passwords", id, Some(&child)).await.unwrap();
+    crate::folder_store::assign(&mut tx, &a.key, 1, "secure_files", file_id, Some(&child)).await.unwrap();
+    crate::folder_store::assign(&mut tx, &a.key, 1, "secure_notes", note_id, Some(&child)).await.unwrap();
+    crate::imported_attachments::link(&mut tx,&a.key,1,file_id,("passwords",id)).await.unwrap();
+    crate::imported_attachments::link(&mut tx,&a.key,1,file_id,("secure_notes",note_id)).await.unwrap();
+    crate::file_catalog::bind_in_transaction(&mut tx,&a.key,file_id,1,"fixture.txt").await.unwrap();
+    tx.commit().await.unwrap();
+    let aw = a.worker().await;
+    let bw = b.worker().await;
+    tls_roundtrip(&aw, &bw).await;
+    let row = b.db.get_passwords(1).await.unwrap().remove(0);
+    assert_ne!(row.id, id);
+    let mut conn = b.db.pool.acquire().await.unwrap();
+    let tree = crate::folder_store::load(&mut conn, &b.key, 1).await.unwrap();
+    assert_eq!(tree.len(), 4);
+    let parent = tree.iter().find(|f| f.name == "Work").unwrap().id.clone();
+    assert_eq!(tree.iter().find(|f| f.id == child).unwrap().parent_id.as_deref(), Some(parent.as_str()));
+    assert!(tree.iter().any(|f| f.id == empty));
+    assert_eq!(crate::folder_store::membership(&mut conn, &b.key, 1, "passwords", row.id).await.unwrap(), Some(child.clone()));
+    let target_file: crate::database::SecureFile = sqlx::query_as("SELECT * FROM secure_files").fetch_one(&mut *conn).await.unwrap();
+    let target_note: i64 = sqlx::query_scalar("SELECT id FROM secure_notes").fetch_one(&mut *conn).await.unwrap();
+    assert_eq!(crate::folder_store::membership(&mut conn,&b.key,1,"secure_files",target_file.id).await.unwrap(),Some(child.clone()));
+    assert_eq!(crate::folder_store::membership(&mut conn,&b.key,1,"secure_notes",target_note).await.unwrap(),Some(child.clone()));
+    let linked: i64 = sqlx::query_scalar("SELECT file_id FROM note_attachments WHERE note_id=?").bind(target_note).fetch_one(&mut *conn).await.unwrap();
+    assert_eq!(linked, target_file.id);
+    let imported=crate::imported_attachments::all(&b.db,&b.key,1).await.unwrap();
+    assert_eq!(imported.len(),2);
+    assert!(imported.contains(&(target_file.id,("passwords",row.id))));
+    assert!(imported.contains(&(target_file.id,("secure_notes",target_note))));
+    let mut clear = Vec::new();
+    crate::file_catalog::decrypt_into(&target_file, std::path::Path::new(&target_file.file_path), &b.key, &mut clear).unwrap();
+    assert_eq!(clear,b"fixture attachment");
+    drop(conn);
+    // Rename on the other device, move the credential to the default folder,
+    // then delete its former folder. Every operation must be replicated.
+    let mut tx = b.db.pool.begin().await.unwrap();
+    crate::folder_store::sync_apply(&mut tx, &b.key, 1, &parent, Some(&serde_json::json!({"folder_uuid":parent,"name":"Renamed","parent_id":null}))).await.unwrap();
+    crate::folder_store::assign(&mut tx, &b.key, 1, "passwords", row.id, None).await.unwrap();
+    crate::folder_store::assign(&mut tx, &b.key, 1, "secure_notes", target_note, None).await.unwrap();
+    crate::folder_store::assign(&mut tx, &b.key, 1, "secure_files", target_file.id, None).await.unwrap();
+    crate::folder_store::sync_apply(&mut tx, &b.key, 1, &child, None).await.unwrap();
+    tx.commit().await.unwrap();
+    tls_roundtrip(&aw, &bw).await;
+    let mut conn = a.db.pool.acquire().await.unwrap();
+    let tree = crate::folder_store::load(&mut conn, &a.key, 1).await.unwrap();
+    assert!(tree.iter().any(|f| f.id == parent && f.name == "Renamed"));
+    assert!(!tree.iter().any(|f| f.id == child));
+    assert_eq!(crate::folder_store::membership(&mut conn, &a.key, 1, "passwords", id).await.unwrap(), None);
+    assert_eq!(crate::folder_store::membership(&mut conn, &a.key, 1, "secure_files", file_id).await.unwrap(), None);
+    assert_eq!(crate::folder_store::membership(&mut conn, &a.key, 1, "secure_notes", note_id).await.unwrap(), None);
+    drop(conn);
+    // Concurrent folder renames use the existing explicit conflict mechanism.
+    for (d, name) in [(&a, "Branch A"), (&b, "Branch B")] {
+        let mut tx = d.db.pool.begin().await.unwrap();
+        crate::folder_store::sync_apply(&mut tx, &d.key, 1, &parent, Some(&serde_json::json!({"folder_uuid":parent,"name":name,"parent_id":null}))).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    tls_roundtrip(&aw, &bw).await;
+    let heads: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_heads WHERE entity_uuid=?").bind(&parent).fetch_one(&b.db.pool).await.unwrap();
+    assert_eq!(heads, 2);
+    let chosen: String = sqlx::query_scalar("SELECT applied_op FROM sync_entities WHERE entity_uuid=?").bind(&parent).fetch_one(&b.db.pool).await.unwrap();
+    resolve(&b.db, &b.key, &b.store, 1, &parent, &chosen, &b.files).await.unwrap();
+    tls_roundtrip(&aw, &bw).await;
+    let names = async |d: &Device| {
+        let mut conn = d.db.pool.acquire().await.unwrap();
+        crate::folder_store::load(&mut conn, &d.key, 1).await.unwrap().into_iter().find(|f| f.id == parent).unwrap().name
+    };
+    assert_eq!(names(&a).await, names(&b).await);
 }

@@ -9,6 +9,9 @@
 //!   rejects symlinks on every target directory and file, preserves valid custom
 //!   `allowed_origins`, and writes atomically with `0600` permissions on Unix.
 
+#[path = "../../../../native-host/src/startup.rs"]
+mod startup;
+
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -153,6 +156,12 @@ fn validate_envelope_bytes(data: &[u8]) -> io::Result<()> {
 }
 
 pub fn relay_frame_sync<R: io::Read>(reader: &mut R, native: bool) -> io::Result<Vec<u8>> {
+    let data = read_frame_sync(reader, native)?;
+    validate_envelope_bytes(&data)?;
+    Ok(data)
+}
+
+fn read_frame_sync<R: io::Read>(reader: &mut R, native: bool) -> io::Result<Vec<u8>> {
     let mut header = [0u8; 4];
     reader.read_exact(&mut header)?;
     let len = if native {
@@ -165,7 +174,6 @@ pub fn relay_frame_sync<R: io::Read>(reader: &mut R, native: bool) -> io::Result
     }
     let mut data = vec![0u8; len];
     reader.read_exact(&mut data)?;
-    validate_envelope_bytes(&data)?;
     Ok(data)
 }
 
@@ -217,22 +225,32 @@ pub async fn relay_send<W: AsyncWrite + Unpin>(
 
 async fn run_stdio_relay() -> io::Result<()> {
     let endpoint = ipc_endpoint()?;
-    #[cfg(unix)]
-    let stream = tokio::net::UnixStream::connect(endpoint).await?;
-    #[cfg(windows)]
-    let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)?;
-    let (mut read, mut write) = tokio::io::split(stream);
+    let lock = crate::hidden_storage::get_hidden_database_dir().map_err(io::Error::other)?.join("browser-launch.lock");
     let (tx, mut rx) = tokio::sync::mpsc::channel::<io::Result<Vec<u8>>>(4);
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
+        let first = read_frame_sync(&mut stdin, true);
+        let failed = first.is_err();
+        if tx.blocking_send(first).is_err() || failed { return; }
         loop {
             let res = relay_frame_sync(&mut stdin, true);
             let is_err = res.is_err();
-            if tx.blocking_send(res).is_err() || is_err {
-                break;
-            }
+            if tx.blocking_send(res).is_err() || is_err { break; }
         }
     });
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await
+        .map_err(|_| io::Error::other("First frame expired"))?.ok_or_else(|| io::Error::other("stdin closed"))??;
+    let (first, connect_only) = startup::first_envelope(&first)?;
+    #[cfg(unix)]
+    let stream = if connect_only { tokio::net::UnixStream::connect(&endpoint).await? } else {
+        startup::connect_or_launch(&lock, || tokio::net::UnixStream::connect(&endpoint), launch_desktop).await?
+    };
+    #[cfg(windows)]
+    let stream = if connect_only { tokio::net::windows::named_pipe::ClientOptions::new().open(&endpoint)? } else {
+        startup::connect_or_launch(&lock, || async { tokio::net::windows::named_pipe::ClientOptions::new().open(&endpoint) }, launch_desktop).await?
+    };
+    let (mut read, mut write) = tokio::io::split(stream);
+    relay_send(&mut write, &first, false).await?;
     let input = async {
         while let Some(res) = rx.recv().await {
             let data = res?;
@@ -248,6 +266,11 @@ async fn run_stdio_relay() -> io::Result<()> {
         }
     };
     tokio::select! { r = input => r, r = output => r }
+}
+
+fn launch_desktop() -> io::Result<()> {
+    let executable = resolve_relay_binary_path().map_err(io::Error::other)?;
+    startup::launch_desktop(&executable)
 }
 
 pub fn host_manifest_name() -> &'static str {
@@ -288,15 +311,14 @@ pub fn validate_executable_candidate(path: &Path) -> Result<PathBuf, String> {
 pub fn resolve_relay_binary_path() -> Result<PathBuf, String> {
     let current = std::env::current_exe().map_err(|e| e.to_string())?;
     let canonical_current = fs::canonicalize(&current).map_err(|e| e.to_string())?;
-    if let Some(parent) = canonical_current.parent() {
-        let sibling_name = if cfg!(windows) {
-            "fluxlock-browser-host.exe"
-        } else {
-            "fluxlock-browser-host"
-        };
-        let sibling = parent.join(sibling_name);
-        if let Ok(valid_sibling) = validate_executable_candidate(&sibling) {
-            return Ok(valid_sibling);
+    // An AppImage's mounted executable disappears when the application exits.
+    // Use its stable outer executable only if this binary belongs to that mount.
+    #[cfg(target_os = "linux")]
+    if let (Some(image), Some(mount)) = (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) {
+        if let (Ok(image), Ok(mount)) = (fs::canonicalize(image), fs::canonicalize(mount)) {
+            if canonical_current.starts_with(&mount) {
+                return validate_executable_candidate(&image);
+            }
         }
     }
     validate_executable_candidate(&canonical_current)

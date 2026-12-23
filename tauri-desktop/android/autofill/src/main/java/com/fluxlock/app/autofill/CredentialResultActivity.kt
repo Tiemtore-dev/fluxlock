@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.credentials.GetCredentialResponse
 import androidx.credentials.PasswordCredential
+import androidx.credentials.PublicKeyCredential
 import androidx.credentials.provider.PendingIntentHandler
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -31,16 +32,22 @@ class CredentialResultActivity : Activity() {
             val result = runCatching {
                 val identity = AppIdentity.read(this, chosen.auth.ticket.identity.packageName)
                 check(chosen.auth.ticket.valid() && identity == chosen.auth.ticket.identity)
-                NativeVault.call(this, JSONObject().put("operation", "consume").put("request", chosen.requestId)
-                    .put("handle", chosen.handle).put("consent", chosen.consent)) as JSONObject
+                val input = if (chosen.finalOptions != null) JSONObject().put("operation", "complete_passkey").put("request", chosen.requestId)
+                    .put("mode", "get").put("handle", chosen.handle).put("options_json", chosen.finalOptions).put("client_data_hash", chosen.clientDataHash)
+                    else JSONObject().put("operation", "consume").put("request", chosen.requestId)
+                    .put("handle", chosen.handle).put("consent", chosen.consent)
+                NativeVault.call(this, input) as JSONObject
             }
             runOnUiThread {
                 result.onSuccess { credential ->
                     try {
                         if (!closed && !isFinishing) runCatching {
                         check(chosen.auth.ticket.valid() && AppIdentity.read(this, chosen.auth.ticket.identity.packageName) == chosen.auth.ticket.identity)
-                        check(credential.getString("username") == chosen.username)
-                        val response = GetCredentialResponse(PasswordCredential(chosen.username, credential.getString("password")))
+                        val response = if (chosen.finalOptions != null) GetCredentialResponse(PublicKeyCredential(credential.toString()))
+                            else {
+                                check(credential.getString("username") == chosen.username)
+                                GetCredentialResponse(PasswordCredential(chosen.username, credential.getString("password")))
+                            }
                         val output = Intent().also { PendingIntentHandler.setGetCredentialResponse(it, response) }
                         setResult(RESULT_OK, output)
                         }
@@ -56,6 +63,7 @@ class CredentialResultActivity : Activity() {
         closed = true
         selection?.let { value ->
             value.auth.ticket.cancelled = true
+            if (Build.VERSION.SDK_INT >= 34) ProviderRequests.finish(value.auth.ticket)
             worker.execute { runCatching { NativeVault.call(this, JSONObject().put("operation", "cancel").put("request", value.requestId)) } }
         }
         worker.shutdown()

@@ -378,6 +378,7 @@ pub(crate) async fn mount(state: &AppState, vault: Vault) -> Result<(), String> 
     }
     private_directory(&vault.directory)?;
     let path = vault.directory.join("sv.db");
+    crate::backup_manager::recover_restore(&path, &vault.directory.join("files"))?;
     if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file() || m.file_type().is_symlink()) {
         return Err("Base du coffre invalide".into());
     }
@@ -615,6 +616,47 @@ pub(crate) async fn create(
             let _ = mount(state, previous).await;
         }
     }
+    result
+}
+
+/// Restore into a directory with a new catalog identity. The existing session
+/// remains active; the catalog publishes the new vault only after validation.
+pub(crate) async fn restore_independent(
+    state: &AppState, archive: &Path, password: &str, name: &str,
+) -> Result<(VaultDescriptor, crate::backup_manager::BackupMetadata), String> {
+    let name = validated_name(name)?;
+    let mut guard = state.vault_catalog.lock().await;
+    let catalog = guard.as_mut().ok_or("Coffres non initialisés")?;
+    if catalog.data.vaults.len() >= MAX_VAULTS { return Err("Nombre maximal de coffres atteint".into()); }
+    let descriptor = VaultDescriptor { id: uuid::Uuid::new_v4().to_string(), name, schema_version: 1, created_at: chrono::Utc::now().to_rfc3339() };
+    let parent = catalog.root.join("vaults");
+    private_directory(&parent)?;
+    let directory = parent.join(&descriptor.id);
+    private_directory(&directory)?;
+    let result = async {
+        let metadata = crate::backup_manager::restore_backup(archive, password, &directory.join("sv.db"), &directory.join("files")).await?;
+        // A restored independent vault has its own replication identity and
+        // inventory; source group authorizations and operation history cannot follow it.
+        let db = Database::new(&directory.join("sv.db")).await.map_err(|e| e.to_string())?;
+        let reset = async {
+            let mut tx = db.pool.begin().await.map_err(|e| e.to_string())?;
+            for table in ["sync_oplog", "sync_heads", "sync_entities", "sync_blob_sources", "sync_blob_chunks", "sync_incoming", "sync_progress", "sync_runtime", "sync_content_peers"] {
+                sqlx::query(&format!("DELETE FROM {table}")).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            }
+            sqlx::query("UPDATE sync_group_control SET ciphertext=NULL WHERE id=1").execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            sqlx::query("UPDATE sync_schema SET space_id=?,instance_id=? WHERE id=1").bind(uuid::Uuid::new_v4().to_string()).bind(uuid::Uuid::new_v4().to_string()).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+            crate::sync_journal::initialize(&db.pool).await.map_err(|e| e.to_string())
+        }.await;
+        db.pool.close().await;
+        reset?;
+        let mut next = catalog.data.clone();
+        next.vaults.push(descriptor.clone());
+        catalog.save(&next)?;
+        catalog.data = next;
+        Ok((descriptor, metadata))
+    }.await;
+    if result.is_err() { let _ = fs::remove_dir_all(directory); }
     result
 }
 

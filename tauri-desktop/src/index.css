@@ -286,7 +286,37 @@ svg { flex-shrink: 0; }
 .security-timeline .workspace-icon { align-self: flex-start; }
 .security-timeline .workspace-row { gap: 20px; }
 .protection-columns .workspace-row { min-height: 56px; padding-block: 12px; }
-.backup-columns .workspace-row { align-items: flex-start; }
+.backup-page .backup-section-heading { justify-content: space-between; align-items: center; }
+.backup-page .backup-editor { width: 100%; max-width: 760px; }
+.backup-page .backup-archive-group { border-top: 1px solid var(--border); padding-top: 20px; }
+.backup-page .backup-recovery { max-width: 600px; }
+.backup-page .backup-recovery > .ui-button { justify-self: start; }
+.backup-stepper { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); list-style: none; padding: 0; margin: 0; gap: 8px; }
+.backup-stepper li { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 8px; border-bottom: 2px solid var(--border); color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.backup-stepper li > span { display: grid; place-items: center; flex: 0 0 24px; height: 24px; border-radius: 50%; border: 1px solid var(--border); font-size: 12px; }
+.backup-stepper li[aria-current='step'] { border-color: var(--accent); color: var(--text-primary); font-weight: 600; }
+.backup-stepper li[aria-current='step'] > span { background: var(--accent); border-color: var(--accent); color: var(--text-inverse); }
+.backup-stepper .backup-step-completed > span { background: var(--accent-muted); color: var(--accent-text); }
+.backup-help-topic { border-top: 1px solid var(--border); padding: 8px 0; }
+.backup-help-topic > summary { color: var(--text-primary); }
+.backup-help-guide ol,.backup-guide-steps { list-style: decimal; padding-left: 22px; display: grid; gap: 10px; font-size: 13px; line-height: 1.6; color: var(--text-secondary); }
+.backup-guide-steps { margin: 12px 0 16px; overflow-wrap: anywhere; }
+.backup-help-mode { display: grid; gap: 6px; }
+.backup-help-guide p,.backup-help-note p { line-height: 1.6; }
+.backup-mode-choice { display: grid; gap: 4px; min-width: 0; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.backup-option-heading { justify-content: space-between; flex-wrap: nowrap; }
+.backup-option-heading label { min-width: 0; }
+.backup-help-note { padding: 12px 14px; border-left: 3px solid var(--accent); background: var(--bg-hover); border-radius: var(--radius-md); font-size: 13px; }
+.backup-help-note p + p { margin-top: 8px; }
+.backup-config-summary { display: grid; gap: 12px; margin: 0; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.backup-config-summary > div { display: grid; grid-template-columns: minmax(120px,1fr) minmax(0,1.5fr); gap: 10px; font-size: 13px; }
+.backup-config-summary dt { color: var(--text-muted); }
+.backup-config-summary dd { margin: 0; overflow-wrap: anywhere; color: var(--text-primary); }
+.backup-step-actions { padding-top: 12px; border-top: 1px solid var(--border); }
+@media (max-width: 520px) {
+  .backup-stepper { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .backup-config-summary > div { grid-template-columns: minmax(0,1fr); gap: 4px; }
+}
 .shares-list .workspace-row-copy { flex-basis: 260px; }
 .sync-conflict { padding-top: 20px; border-top: 1px solid var(--border); }
 .sync-conflict + .sync-conflict { margin-top: 16px; }
@@ -305,3 +335,12 @@ svg { flex-shrink: 0; }
 .csv-result dt { color: var(--text-muted); font-size: 12px; }
 .csv-result dd { margin: 0; font-size: 24px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .csv-preview-row { padding-block: 14px; flex-shrink: 0; }
+
+/* Vault folder organization */
+.folder-layout { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2.3fr); gap: 18px; align-items: start; }
+.folder-navigation { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; text-align: start; color: var(--text-primary); border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; }
+.folder-navigation:hover, .folder-navigation[aria-pressed="true"] { background: var(--bg-surface-hover, var(--bg-surface)); border-color: var(--border); }
+.folder-navigation > span:last-child { margin-inline-start: auto; color: var(--text-secondary); }
+.folder-name { min-width: 0; overflow-wrap: anywhere; }
+.folder-select { max-width: 100%; min-width: 0; padding: 9px; border: 1px solid var(--border); border-radius: var(--radius-md); color: var(--text-primary); background: var(--bg-surface); }
+@media (max-width: 800px) { .folder-layout { grid-template-columns: 1fr; } }

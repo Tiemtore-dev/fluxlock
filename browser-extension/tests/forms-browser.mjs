@@ -12,10 +12,10 @@ try {
   await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body>${body}</body></html>` }))
   const load = async (html) => { body = html; await page.goto(origin) }
   const cdp = await page.context().newCDPSession(page)
-  const run = async (operation, payload, token, expectedOrigin = origin) => {
+  const run = async (operation, payload, token, expectedOrigin = origin, mapping) => {
     const tree = await cdp.send('Page.getFrameTree')
     const world = await cdp.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'fluxlock-forms' })
-    const reply = await cdp.send('Runtime.evaluate', { contextId: world.executionContextId, expression: `(${documentAction.toString()})(...${JSON.stringify([expectedOrigin, operation, payload, token])})`, returnByValue: true })
+    const reply = await cdp.send('Runtime.evaluate', { contextId: world.executionContextId, expression: `(${documentAction.toString()})(...${JSON.stringify([expectedOrigin, operation, payload, token, null, mapping])})`, returnByValue: true })
     if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description || reply.exceptionDetails.text)
     return reply.result.value
   }
@@ -121,6 +121,11 @@ try {
   assert.equal((await fill('login', { username: 'spa@example.test', password: 'SYNTHETIC_SPA_PASSWORD' })).filled, true)
   await load('<form action="/leak-query"><input type="email" autocomplete="username"><input type="password" autocomplete="current-password"></form>')
   await assert.rejects(() => run('login'))
+  await load('<form><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"></form>')
+  await assert.rejects(() => run('login'))
+  await load('<form><input name="card" autocomplete="cc-number"><input name="csc" autocomplete="cc-csc"></form>')
+  await assert.rejects(() => run('card'))
+  checks.push('DEFAULT_GET_REFUSED_FOR_NAMED_CREDENTIALS_AND_CARDS')
   checks.push('SPA_FORMLESS_METHOD_ALLOWED_ONLY_WITHOUT_GET_ACTION')
 
   // v0.6 Open Shadow DOM login + hidden host refusal
@@ -140,10 +145,20 @@ try {
   assert.equal((await run('inspect')).detected, 'totp')
   assert.equal((await fill('totp', { totp: '123456' })).filled, true)
   assert.equal(await page.locator('[name=otp]').inputValue(), '123456')
-  await load('<form method="post">' + Array.from({ length: 6 }, (_, i) => `<input class="digit" type="text" maxlength="1" name="d${i}">`).join('') + '</form>')
+  await load('<form method="post">' + Array.from({ length: 6 }, (_, i) => `<input class="digit" type="text" maxlength="1" name="otp-${i}">`).join('') + '</form>')
   assert.equal((await fill('totp', { totp: '908172' })).filled, true)
   assert.deepEqual(await page.locator('.digit').evaluateAll((els) => els.map((e) => e.value)), ['9', '0', '8', '1', '7', '2'])
   checks.push('TOTP_SINGLE_AND_SPLIT_DIGIT_INPUTS')
+  for (const form of [
+    '<form><input name="sms_code" autocomplete="one-time-code"></form>',
+    '<form aria-label="Transaction"><input name="otp" autocomplete="one-time-code"></form>',
+    '<form><label>Recovery code<input name="otp" autocomplete="one-time-code"></label></form>',
+    '<form>' + Array.from({ length: 6 }, (_, i) => `<input type="text" maxlength="1" name="d${i}">`).join('') + '</form>',
+  ]) {
+    await load(form)
+    await assert.rejects(() => run('totp'))
+  }
+  checks.push('TOTP_REFUSES_EXPLICIT_SMS_RECOVERY_PAYMENT_AND_UNLABELLED_DIGIT_GROUPS')
 
   // v0.6 Card given/family split, standalone CVV re-auth, and third-party PSP iframe detection
   await load('<form method="post"><input autocomplete="cc-number"><input name="gn" autocomplete="cc-given-name"><input name="fn" autocomplete="cc-family-name"><input autocomplete="cc-csc"></form>')
@@ -166,5 +181,17 @@ try {
   assert.equal(await page.locator('[name=country]').inputValue(), 'FR')
   checks.push('ADDRESS_PROFILE_INPUTS_AND_COUNTRY_SELECT')
 
+  await load('<form method="post" action="/special"><input name="account-code"><input name="organization"><input name="pin-like-credential" type="password"><input type="hidden" name="hidden"><button>Connexion</button></form>')
+  const mapFields=(await run('mapping_inspect')).mappingFields
+  const rule={username:mapFields.find(f=>f.label==='account-code').key,password:mapFields.find(f=>f.label==='pin-like-credential').key}
+  assert.ok(!mapFields.some(f=>f.label==='hidden'))
+  const mapped=await run('mapped_login',null,undefined,origin,rule)
+  assert.equal((await run('mapped_login',{username:'synthetic-user',password:'SYNTHETIC_MAPPED'},mapped.formToken,origin,rule)).filled,true)
+  assert.equal(await page.locator('[name=account-code]').inputValue(),'synthetic-user')
+  assert.equal(await page.locator('[name=organization]').inputValue(),'')
+  assert.equal(await page.locator('[name=pin-like-credential]').inputValue(),'SYNTHETIC_MAPPED')
+  await page.evaluate(()=>document.querySelector('form').action='https://evil.example.test/collect')
+  await assert.rejects(()=>run('mapped_login',null,undefined,origin,rule))
+  checks.push('MANUAL_MAPPING_EXACT_FIELDS_AND_HOSTILE_FORM_ACTION_REFUSED')
   console.log(JSON.stringify({ browser: browser.version(), scope: 'Packaged documentAction in a real isolated Chromium world; synthetic HTTPS pages; requests intercepted', checks }, null, 2))
 } finally { await browser.close() }

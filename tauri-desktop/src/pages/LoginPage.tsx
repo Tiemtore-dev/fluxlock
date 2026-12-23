@@ -1,3 +1,4 @@
+import { translate } from "../lib/language"
 import { setVaultToken } from '../lib/vault-context'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -67,7 +68,7 @@ export default function LoginPage() {
         })
       }
     }).catch(() => {
-      if (active) setError('Impossible d’ouvrir le coffre. Redémarrez FluXlock pour réessayer.')
+      if (active) setError(translate("Impossible d’ouvrir le coffre. Redémarrez FluXlock pour réessayer."))
     })
     return () => { active = false }
   }, [dbReady, selectedVault?.id, locking])
@@ -81,7 +82,7 @@ export default function LoginPage() {
 
   function authenticatedUser(response: AuthResponse) {
     if (!response.success || !response.token || response.user_id == null || !response.username) {
-      throw new Error(response.message)
+      throw new Error(translate(response.message || ''))
     }
     return { id: String(response.user_id), username: response.username, email: response.email || '', token: response.token }
   }
@@ -102,7 +103,7 @@ export default function LoginPage() {
       if (setupBiometrics && bioAvailable) {
         try {
           await enrollBiometrics(password, user.username)
-          toast('Déverrouillage biométrique activé', 'success')
+          toast(translate("Déverrouillage biométrique activé"), 'success')
         } catch (reason) {
           toast(reason instanceof Error ? reason.message : String(reason), 'error')
         }
@@ -163,13 +164,13 @@ export default function LoginPage() {
   const hasCompatibilitySetup = !android && status?.compatibility_available && !status.compatibility_enrolled
   const showBiometrics = hasAccount && !unavailableReason && !hasCompatibilitySetup && (bioAvailable || enrolled)
   const biometricHint = hasCompatibilitySetup
-    ? 'Ouvrez le coffre au mot de passe maître pour activer le mode compatibilité Touch ID dans Paramètres.'
+    ? translate("Ouvrez le coffre au mot de passe maître pour activer le mode compatibilité Touch ID dans Paramètres.")
     : unavailableReason ?? (setupBiometrics
-    ? 'Saisissez votre mot de passe maître, puis confirmez avec le capteur de votre appareil.'
+    ? translate("Saisissez votre mot de passe maître, puis confirmez avec le capteur de votre appareil.")
     : status?.password_reason ?? (enrolled && status?.requires_password
-      ? 'Saisissez votre mot de passe maître pour réactiver la biométrie.'
-      : enrolled && !bioAvailable ? 'Le capteur est indisponible. Utilisez votre mot de passe maître.' : undefined))
-  const biometricLabel = enrolled ? 'Déverrouiller avec la biométrie' : 'Activer la biométrie'
+      ? translate("Saisissez votre mot de passe maître pour réactiver la biométrie.")
+      : enrolled && !bioAvailable ? translate("Le capteur est indisponible. Utilisez votre mot de passe maître.") : undefined))
+  const biometricLabel = enrolled ? translate("Déverrouiller avec la biométrie") : translate("Activer la biométrie")
 
   return (
     <main className="auth-page auth-page-login">
@@ -186,30 +187,29 @@ export default function LoginPage() {
               </button>
             )}
           </div>
-          {availableVaults.length > 0 && <label className="workspace-field vault-picker">Coffre
-            <select aria-label="Coffre" value={selectedVault?.id || ''} disabled={selecting || locking || !!pending}
+          {availableVaults.length > 0 && <label className="workspace-field vault-picker">{translate("Coffre")}<select aria-label={translate("Coffre")} value={selectedVault?.id || ''} disabled={selecting || locking || !!pending}
               onChange={(event) => void selectVault(event.target.value)}>
-              {!selectedVault && <option value="" disabled>Choisir un coffre</option>}
+              {!selectedVault && <option value="" disabled>{translate("Choisir un coffre")}</option>}
               {availableVaults.map((vault) => <option key={vault.id} value={vault.id}>{vault.name}</option>)}
             </select>
           </label>}
-          <h1>{hasAccount === false ? 'Bienvenue dans FluXlock' : 'Déverrouiller le coffre'}</h1>
-          <p className="auth-caption">{hasAccount === false ? 'Un espace pour garder ce qui compte.' : 'Vos mots de passe, fichiers et notes vous attendent.'}</p>
-          {startupError && <p className="auth-error" role="alert">{startupError}</p>}
+          <h1>{hasAccount === false ? translate("Bienvenue dans FluXlock") : translate("Déverrouiller le coffre")}</h1>
+          <p className="auth-caption">{hasAccount === false ? translate("Un espace pour garder ce qui compte.") : translate("Vos mots de passe, fichiers et notes vous attendent.")}</p>
+          {startupError && <p className="auth-error" role="alert">{translate(startupError)}</p>}
           {lockError && <div role="alert" className="auth-error">
-            <p>Le verrouillage n’a pas pu être confirmé : {lockError}</p>
-            <Button variant="secondary" onClick={() => void clearAuth().catch(() => {})}>Réessayer le verrouillage</Button>
+            <p>{translate("Le verrouillage n’a pas pu être confirmé :") + " "}{translate(lockError)}</p>
+            <Button variant="secondary" onClick={() => void clearAuth().catch(() => {})}>{translate("Réessayer le verrouillage")}</Button>
           </div>}
-          {error && <p className="auth-error" role="alert">{error}</p>}
-          {locking && !lockError && <p role="status"><Spinner size={20} /> Verrouillage du coffre…</p>}
-          {hasAccount === undefined && !locking && !error && !startupError && <p role="status"><Spinner size={20} /> Ouverture du coffre…</p>}
+          {error && <p className="auth-error" role="alert">{translate(error)}</p>}
+          {locking && !lockError && <p role="status"><Spinner size={20} />{" " + translate("Verrouillage du coffre…")}</p>}
+          {hasAccount === undefined && !locking && !error && !startupError && <p role="status"><Spinner size={20} />{" " + translate("Ouverture du coffre…")}</p>}
           {hasAccount === false && (
-            <Link className="auth-primary-link" to={selectedVault ? "/register?configure=1" : "/register"}>{selectedVault ? "Configurer ce coffre" : "Créer mon coffre"} <ArrowRight size={18} aria-hidden="true" /></Link>
+            <Link className="auth-primary-link" to={selectedVault ? "/register?configure=1" : "/register"}>{selectedVault ? translate("Configurer ce coffre") : translate("Créer mon coffre")} <ArrowRight size={18} aria-hidden="true" /></Link>
           )}
           {hasAccount && (
             <>
               <form className="auth-form" onSubmit={submit}>
-                <Input ref={passwordInput} label="Mot de passe maître" size="lg" type={visible ? 'text' : 'password'}
+                <Input ref={passwordInput} label={translate("Mot de passe maître")} size="lg" type={visible ? 'text' : 'password'}
                   autoComplete="current-password" value={password} required disabled={selecting || locking || !!pending}
                   onChange={(event) => {
                     setPassword(event.target.value)
@@ -217,22 +217,21 @@ export default function LoginPage() {
                   }}
                   iconRight={visible ? EyeOff : Eye}
                   onIconRightClick={() => setVisible(!visible)}
-                  iconRightLabel={visible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'} />
-                {biometricHint && <p id="biometric-hint" className="auth-notice" role="status">{biometricHint}</p>}
-                {remaining > 0 && <p className="auth-notice" role="status">Réessayez dans {remaining} s.</p>}
+                  iconRightLabel={visible ? translate("Masquer le mot de passe") : translate("Afficher le mot de passe")} />
+                {biometricHint && <p id="biometric-hint" className="auth-notice" role="status">{translate(biometricHint)}</p>}
+                {remaining > 0 && <p className="auth-notice" role="status">{translate("Réessayez dans") + " "}{remaining} s.</p>}
                 <Button type="submit" size="lg" fullWidth
                   disabled={selecting || locking || !!pending || remaining > 0} loading={pending === 'password'}>
-                  {setupBiometrics ? 'Déverrouiller et activer' : 'Déverrouiller'}
+                  {setupBiometrics ? translate("Déverrouiller et activer") : translate("Déverrouiller")}
                 </Button>
               </form>
               <details className="auth-help">
-                <summary>Mot de passe oublié ?</summary>
-                <p>Le mot de passe maître protège vos données. Saisissez le mot de passe d’origine pour ouvrir le coffre ou restaurer une sauvegarde.</p>
+                <summary>{translate("Mot de passe oublié ?")}</summary>
+                <p>{translate("Le mot de passe maître protège vos données. Saisissez le mot de passe d’origine pour ouvrir le coffre ou restaurer une sauvegarde.")}</p>
               </details>
             </>
           )}
-          {hasAccount && !locking && !pending && <Link className="auth-primary-link" to="/register">
-            Créer un autre coffre <ArrowRight size={18} aria-hidden="true" />
+          {hasAccount && !locking && !pending && <Link className="auth-primary-link" to="/register">{translate("Créer un autre coffre") + " "}<ArrowRight size={18} aria-hidden="true" />
           </Link>}
         </div>
       </div>

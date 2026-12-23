@@ -79,12 +79,12 @@ try {
       await inventory.getByRole('link', { name: /Mots de passe/ }).click()
 
       const openImport = async () => {
-        await page.getByRole('button', { name: 'Importer un CSV' }).click()
-        const dialog = page.getByRole('dialog', { name: 'Importer des mots de passe' })
+        await page.getByRole('button', { name: 'Importer des données' }).click()
+        const dialog = page.getByRole('dialog', { name: 'Importer des données du coffre' })
         if (fixture.id === 'firefox') await dialog.getByLabel('Format source').selectOption('firefox')
         const [picker] = await Promise.all([
           page.waitForEvent('filechooser'),
-          dialog.getByRole('button', { name: 'Choisir un fichier CSV' }).click(),
+          dialog.getByRole('button', { name: 'Choisir un fichier d’import' }).click(),
         ])
         await picker.setFiles({ name: `${fixture.id}-fictif.csv`, mimeType: 'text/csv', buffer: Buffer.from(fixture.csv) })
         await dialog.getByLabel('Mot de passe maître', { exact: true }).fill(' mot de passe maître fictif ')
@@ -101,7 +101,8 @@ try {
         await preview.getByText(password.title, { exact: true }).waitFor()
         await preview.getByText(password.url, { exact: true }).waitFor()
         if (password.category) await preview.getByText(password.category, { exact: true }).waitFor()
-        if (password.notes) await preview.getByText(password.notes, { exact: true }).waitFor()
+        const previewNotes = fixture.preview.entries.find(entry => entry.title === password.title)?.notes
+        if (previewNotes) await preview.getByText(previewNotes, { exact: true }).waitFor()
         assert.equal(await preview.getByText(password.password.trim(), { exact: true }).count(), 0)
       }
       assert.equal(await preview.getByText('••••••••', { exact: true }).count(), fixture.passwords.length)

@@ -59,7 +59,7 @@ test('exact origin matching: IDNA, ports, subdomains and ambiguous inputs', () =
   assert.equal(sameOrigin('https://faß.de', 'https://fass.de'), false)
   for (const bad of ['https://user@paypal.com', 'https://paypal.com.', 'https://paypal.com\\@evil.test', 'data:text/html,x']) assert.throws(() => canonicalOrigin(bad))
 })
-test('packaged manifest has minimal permissions, deterministic key and no page-facing bridge', async () => {
+test('packaged manifest limits the WebAuthn adapter to HTTPS top-level documents and preserves deterministic identity', async () => {
   const packageInfo = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   const manifest = JSON.parse(await readFile(new URL('../dist/manifest.json', import.meta.url), 'utf8'))
   assert.equal(manifest.version, packageInfo.version)
@@ -67,11 +67,16 @@ test('packaged manifest has minimal permissions, deterministic key and no page-f
     manifest.permissions.slice().sort(),
     ['activeTab', 'alarms', 'contextMenus', 'nativeMessaging', 'scripting', 'sidePanel', 'storage', 'webAuthenticationProxy'].sort(),
   )
-  assert.deepEqual(manifest.optional_host_permissions, ['https://*/*'])
-  assert.equal(manifest.host_permissions, undefined)
+  assert.equal(manifest.optional_host_permissions, undefined)
+  assert.deepEqual(manifest.host_permissions, ['https://*/*'])
   assert.equal(manifest.externally_connectable, undefined)
   assert.equal(manifest.web_accessible_resources, undefined)
-  assert.equal(manifest.content_scripts, undefined)
+  assert.deepEqual(manifest.content_scripts.map(({matches,js,run_at,world,all_frames})=>({matches,js,run_at,world,all_frames})), [
+    {matches:['https://*/*'],js:['passkey-bridge.js'],run_at:'document_start',world:'ISOLATED',all_frames:undefined},
+    {matches:['https://*/*'],js:['passkey-main.js'],run_at:'document_start',world:'MAIN',all_frames:undefined},
+    {matches:['https://*/*'],js:['login-observer.js'],run_at:'document_idle',world:'ISOLATED',all_frames:undefined},
+    {matches:['https://*/*'],js:['observer.js'],run_at:'document_start',world:'ISOLATED',all_frames:undefined},
+  ])
   assert.ok(!manifest.content_security_policy.extension_pages.includes("'unsafe-eval'"))
   assert.equal(typeof manifest.key, 'string')
   const digest = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0, 32)
@@ -82,8 +87,8 @@ test('packaged manifest has minimal permissions, deterministic key and no page-f
   assert.equal(ffManifest.version, packageInfo.version)
   assert.equal(ffManifest.browser_specific_settings.gecko.id, 'fluxlock-autofill@fluxlock.local')
   assert.deepEqual(ffManifest.permissions.slice().sort(), ['activeTab', 'alarms', 'contextMenus', 'nativeMessaging', 'scripting', 'storage'].sort())
-  assert.equal(ffManifest.host_permissions, undefined)
-  assert.equal(ffManifest.content_scripts, undefined)
+  assert.deepEqual(ffManifest.host_permissions, manifest.host_permissions)
+  assert.deepEqual(ffManifest.content_scripts, manifest.content_scripts)
 })
 test('packaged WASM and native Rust interoperate, authenticate and reject replay', async () => {
   const { api, run } = await abi()

@@ -1,4 +1,5 @@
 //! Deliberately has no vault, crypto-key, database or shell dependencies.
+mod startup;
 use std::{io, path::PathBuf};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 const MAX: usize = 65536;
@@ -44,7 +45,7 @@ fn stable_id(s: &str) -> String {
     }
     format!("{hash:016x}")
 }
-async fn frame<R: AsyncRead + Unpin>(reader: &mut R, native: bool) -> io::Result<Vec<u8>> {
+async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R, native: bool) -> io::Result<Vec<u8>> {
     let mut header = [0; 4];
     reader.read_exact(&mut header).await?;
     let len = if native {
@@ -57,6 +58,10 @@ async fn frame<R: AsyncRead + Unpin>(reader: &mut R, native: bool) -> io::Result
     }
     let mut data = vec![0; len];
     reader.read_exact(&mut data).await?;
+    Ok(data)
+}
+async fn frame<R: AsyncRead + Unpin>(reader: &mut R, native: bool) -> io::Result<Vec<u8>> {
+    let data = read_frame(reader, native).await?;
     let value: serde_json::Value = serde_json::from_slice(&data).map_err(io::Error::other)?;
     let object = value
         .as_object()
@@ -102,6 +107,23 @@ where
     false
 }
 
+fn launch_desktop() -> io::Result<()> {
+    let current = std::env::current_exe()?;
+    let parent = current.parent().ok_or_else(|| io::Error::other("Host directory absent"))?;
+    let name = if cfg!(windows) { "fluxlock-desktop.exe" } else { "fluxlock-desktop" };
+    let sibling = parent.join(name);
+    if sibling.is_file() { return startup::launch_desktop(&sibling); }
+    if cfg!(debug_assertions) && option_env!("FLUXLOCK_TEST_BUILD").is_some() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "Test desktop must be installed alongside its test relay"));
+    }
+    #[cfg(target_os = "macos")]
+    return startup::launch_desktop(PathBuf::from("/Applications/FluXlock.app/Contents/MacOS/fluxlock-desktop").as_path());
+    #[cfg(target_os = "linux")]
+    return startup::launch_desktop(PathBuf::from("/usr/bin/fluxlock-desktop").as_path());
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    Err(io::Error::new(io::ErrorKind::NotFound, "Install the relay alongside FluXlock desktop"))
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
     // Browser supplies the calling extension origin (Chromium) or manifest + addon ID (Firefox).
@@ -109,13 +131,29 @@ async fn main() -> io::Result<()> {
     if !valid_caller_args(std::env::args()) {
         return Err(io::Error::other("Invalid browser extension caller"));
     }
+    let endpoint = endpoint()?;
     #[cfg(unix)]
-    let stream = tokio::net::UnixStream::connect(endpoint()?).await?;
+    let root = std::path::Path::new(&endpoint).parent().and_then(std::path::Path::parent).ok_or_else(|| io::Error::other("Invalid IPC path"))?.to_path_buf();
     #[cfg(windows)]
-    let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint()?)?;
+    let root = PathBuf::from(std::env::var("LOCALAPPDATA").map_err(io::Error::other)?)
+        .join(if cfg!(debug_assertions) && option_env!("FLUXLOCK_TEST_BUILD").is_some() { "SecureVault Test" } else { "SecureVault" }).join("data");
+    std::fs::create_dir_all(&root)?;
+    let lock = root.join("browser-launch.lock");
+    let mut stdin = tokio::io::stdin();
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut stdin, true)).await
+        .map_err(|_| io::Error::other("First frame expired"))??;
+    let (first, connect_only) = startup::first_envelope(&first)?;
+    #[cfg(unix)]
+    let stream = if connect_only { tokio::net::UnixStream::connect(&endpoint).await? } else {
+        startup::connect_or_launch(&lock, || tokio::net::UnixStream::connect(&endpoint), launch_desktop).await?
+    };
+    #[cfg(windows)]
+    let stream = if connect_only { tokio::net::windows::named_pipe::ClientOptions::new().open(&endpoint)? } else {
+        startup::connect_or_launch(&lock, || async { tokio::net::windows::named_pipe::ClientOptions::new().open(&endpoint) }, launch_desktop).await?
+    };
     let (mut read, mut write) = tokio::io::split(stream);
+    send(&mut write, &first, false).await?;
     let input = async {
-        let mut stdin = tokio::io::stdin();
         loop {
             let data = frame(&mut stdin, true).await?;
             send(&mut write, &data, false).await?;

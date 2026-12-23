@@ -13,7 +13,7 @@ execFileSync(process.execPath, [path.join(repo, 'tauri-desktop/node_modules/type
 // Existing pinned esbuild dependency; static IIFE, no import/eval in content scripts.
 const require = createRequire(import.meta.url)
 const { build } = require(path.join(repo, 'tauri-desktop/node_modules/esbuild'))
-await build({ entryPoints: [path.join(root, 'src/observer.ts')], bundle: true, format: 'iife', platform: 'browser', target: 'chrome115', outfile: path.join(root, 'dist/observer.js') })
+await build({ entryPoints: [path.join(root, 'src/observer.ts'), path.join(root, 'src/otp-observer.ts'), path.join(root, 'src/passkey-main.ts'), path.join(root, 'src/passkey-bridge.ts'), path.join(root, 'src/login-observer.ts'), path.join(root, 'src/theme.ts')], bundle: true, format: 'iife', platform: 'browser', target: 'chrome115', outdir: path.join(root, 'dist') })
 
 execFileSync('cargo', ['build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', path.join(repo, 'autofill-protocol/Cargo.toml')], {
   stdio: 'inherit',
@@ -22,7 +22,9 @@ execFileSync('cargo', ['build', '--locked', '--release', '--target', 'wasm32-unk
 
 mkdirSync(path.join(root, 'dist'), { recursive: true })
 for (const name of ['popup.html', 'popup.css', 'manifest.json']) copyFileSync(path.join(root, name), path.join(root, 'dist', name))
-copyFileSync(path.join(repo, 'tauri-desktop/src/design-system/tokens.css'), path.join(root, 'dist/tokens.css'))
+for (const stylesheet of ['tokens.css', 'dark-palette.css']) {
+  copyFileSync(path.join(repo, 'tauri-desktop/src/design-system', stylesheet), path.join(root, 'dist', stylesheet))
+}
 mkdirSync(path.join(root, 'dist/icons'), { recursive: true })
 for (const size of [32, 128]) copyFileSync(path.join(repo, `tauri-desktop/src-tauri/icons/${size}x${size}.png`), path.join(root, `dist/icons/${size}.png`))
 copyFileSync(path.join(repo, 'autofill-protocol/target/wasm32-unknown-unknown/release/fluxlock_autofill_protocol.wasm'), path.join(root, 'dist/noise.wasm'))
@@ -48,7 +50,7 @@ firefoxManifest.background = { scripts: ['worker.js'], type: 'module' }
 firefoxManifest.browser_specific_settings = {
   gecko: {
     id: testProfile ? 'fluxlock-autofill-test@fluxlock.local' : 'fluxlock-autofill@fluxlock.local',
-    strict_min_version: '128.0',
+    strict_min_version: '153.0',
   },
 }
 writeFileSync(path.join(firefoxDir, 'manifest.json'), JSON.stringify(firefoxManifest, null, 2) + '\n')
@@ -66,8 +68,13 @@ try {
       'popup.html',
       'popup.css',
       'tokens.css',
+      'dark-palette.css',
       'noise.wasm',
       'observer.js',
+      'otp-observer.js',
+      'passkey-main.js',
+      'passkey-bridge.js',
+      'login-observer.js',
       'worker.js',
       'popup.js',
       'theme.js',
