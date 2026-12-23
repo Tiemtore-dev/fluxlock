@@ -73,6 +73,7 @@ try {
     await page.getByLabel('Nom du coffre', { exact: true }).fill('Brouillon non enregistré')
     await page.getByLabel('Langue de l’application', { exact: true }).selectOption('en')
     await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor()
+    await page.getByText('Developer mode', { exact: true }).waitFor()
     assert.equal(await page.locator('html').getAttribute('lang'), 'en')
     assert.equal(await page.getByLabel('Application language', { exact: true }).inputValue(), 'en')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'English settings fit the viewport')

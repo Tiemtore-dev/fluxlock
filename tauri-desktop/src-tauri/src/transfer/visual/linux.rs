@@ -2,7 +2,7 @@
 //! dialog, restricted to the main app origin and a current Rust scan lease.
 use gtk::prelude::*;
 use tauri::Manager;
-use webkit2gtk::{glib::Cast, prelude::*};
+use webkit2gtk::{PermissionRequestExt, SettingsExt, UserMediaPermissionRequestExt, WebViewExt};
 fn scan(
     app: &tauri::AppHandle,
 ) -> Option<(std::sync::Arc<tokio::sync::Mutex<super::Hub>>, String)> {
@@ -31,7 +31,7 @@ pub(crate) fn install(app: &tauri::AppHandle) -> Result<(), String> {
     main.with_webview(move|platform|{
         let Ok(parent) = native_window.gtk_window() else { return; };
         let web=platform.inner();
-        if let Some(settings)=webkit2gtk::prelude::WebViewExt::settings(&web){settings.set_enable_media_stream(true);}
+        if let Some(settings)=WebViewExt::settings(&web){settings.set_enable_media_stream(true);}
         web.connect_permission_request(move|view,request|{
             let Some(media)=request.downcast_ref::<webkit2gtk::UserMediaPermissionRequest>() else{return false;};
             let trusted=view.uri().and_then(|uri|tauri::Url::parse(&uri).ok()).is_some_and(|url|{

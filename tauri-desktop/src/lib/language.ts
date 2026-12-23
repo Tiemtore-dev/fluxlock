@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import { english } from './translations'
+import { desktopEnglish } from './translations-desktop'
+
+const messages = __FLUXLOCK_DESKTOP__ ? { ...english, ...desktopEnglish } : english
 
 export type Language = 'fr' | 'en'
 
@@ -51,7 +54,7 @@ export function locale() {
 
 /** Translate application-owned messages only. Interpolated values are rendered as plain text. */
 export function translate(message: string, ...values: unknown[]): string {
-  const localized = language === 'en' && Object.prototype.hasOwnProperty.call(english, message)
-    ? english[message] : message
+  const localized = language === 'en' && Object.prototype.hasOwnProperty.call(messages, message)
+    ? messages[message] : message
   return values.length ? localized.replace(/\{(\d+)\}/g, (_, index) => String(values[Number(index)])) : localized
 }

@@ -414,6 +414,16 @@ fn sync_directory(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// FlushFileBuffers on Windows requires a handle with write access. Opening a
+// prepared file in write mode without create/truncate preserves its contents.
+fn sync_restore_file(path: &Path) -> Result<(), String> {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("Synchronisation du fichier de restauration impossible : {error}"))
+}
+
 pub(crate) fn recover_restore(target_db: &Path, target_files: &Path) -> Result<(), String> {
     let parent = target_db.parent().ok_or("Répertoire du coffre invalide")?;
     let pending = parent.join(".restore-pending");
@@ -591,11 +601,11 @@ pub(crate) async fn restore_backup_prepared<
     let had_files = target_files_dir.exists();
     let marker = workspace.path().join("previous-files-present");
     fs::write(&marker, if had_files { "yes" } else { "no" }).map_err(|e| e.to_string())?;
-    fs::File::open(&marker).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
-    fs::File::open(&staged_db).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
+    sync_restore_file(&marker)?;
+    sync_restore_file(&staged_db)?;
     for entry in fs::read_dir(&staged_files).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        fs::File::open(entry.path()).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
+        sync_restore_file(&entry.path())?;
     }
     sync_directory(&staged_files)?;
     sync_directory(workspace.path())?;
@@ -676,6 +686,18 @@ mod tests {
     use super::*;
     use crate::database::Database;
     use base64::{engine::general_purpose::STANDARD, Engine};
+
+    #[test]
+    fn restore_sync_preserves_existing_file_and_rejects_missing_file() {
+        let workspace = tempfile::tempdir().unwrap();
+        let path = workspace.path().join("staged.db");
+        fs::write(&path, b"synthetic database").unwrap();
+        sync_restore_file(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"synthetic database");
+        let missing = workspace.path().join("missing.db");
+        assert!(sync_restore_file(&missing).is_err());
+        assert!(!missing.exists());
+    }
 
     #[cfg(windows)]
     #[tokio::test]

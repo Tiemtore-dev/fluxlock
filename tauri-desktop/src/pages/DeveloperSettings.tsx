@@ -51,7 +51,7 @@ export default function DeveloperSettings() {
 
   const eligible = candidates.data?.filter(key => key.key_type === 'ssh' && key.algorithm === 'ssh-ed25519') || []
   const cliBridgeLabel = cli.data?.running
-    ? 'actif (mTLS 1.3 post-quantique)'
+    ? translate("actif (mTLS 1.3 post-quantique)")
     : cli.data?.enabled
       ? translate("initialisation")
       : translate("désactivé")
