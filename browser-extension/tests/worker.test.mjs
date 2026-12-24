@@ -226,7 +226,7 @@ test('popup receives no password, then only its explicit selection is injected',
   const result = await call({ op: 'fill', handle: '2'.repeat(64) })
   assert.equal(result.state, 'filled')
   assert.ok(!JSON.stringify(result).includes('SECRET'))
-  assert.deepEqual(inserted, [{ username: 'two@example.test', password: 'ONLY_SELECTED_SECRET' }])
+  assert.deepEqual(inserted, [{ username: 'two@example.test', password: 'ONLY_SELECTED_SECRET', autoSubmit: true }])
   assert.equal(nativeCalls.filter((c) => c.op === 'select_and_fill').length, 1)
   assert.equal((await call({ op: 'fill', handle: '1'.repeat(64) })).ok, false)
   assert.equal(nativeCalls.filter((c) => c.op === 'select_and_fill').length, 1)

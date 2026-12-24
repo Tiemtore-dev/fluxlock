@@ -16,11 +16,12 @@ export type MappingRule = { username?: string; password?: string }
 export type MappingField = { key: string; label: string; type: string }
 export type DocumentOperation = 'mapping_inspect' | 'mapped_login' | 'login' | 'capture' | 'card' | 'generate' | 'totp' | 'profile' | 'inspect'
 export type DetectedContext = 'login' | 'totp' | 'generate' | 'card' | 'card_iframe' | 'profile' | 'none'
-export type DocumentPayload = { username?: string; password?: string; card?: CardData; totp?: string; profile?: ProfileData }
+export type DocumentPayload = { username?: string; password?: string; card?: CardData; totp?: string; profile?: ProfileData; autoSubmit?: boolean }
 export type DocumentResult = {
   mode: string
   formToken?: string
   filled?: boolean
+  submitted?: boolean
   username?: string
   password?: string
   isNewPassword?: boolean
@@ -90,7 +91,7 @@ export function documentAction(
     const rootNode = node.getRootNode()
     return rootNode instanceof ShadowRoot && rootNode.host instanceof HTMLElement ? rootNode.host : null
   }
-  const visible = (el: Control) => {
+  const visible = (el: Control | HTMLButtonElement) => {
     const box = el.getBoundingClientRect()
     if (el.disabled || box.width < 16 || box.height < 10 || box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) {
       return false
@@ -693,7 +694,44 @@ export function documentAction(
     if (signature() !== shape || resolvedPlan.some(({ el, value }) => el.value !== value)) {
       throw new Error('Le formulaire a changé')
     }
-    return { filled: true, mode, ...(operation === 'generate' ? { username: username?.value.trim() || '' } : {}) }
+    let submittedForm = false
+    const shouldAutoSubmit =
+      payload.autoSubmit === true &&
+      (operation === 'login' || operation === 'mapped_login') &&
+      resolvedPlan.some(({ el }) => el === password || (mode === 'username' && el === username))
+    if (shouldAutoSubmit) {
+      try {
+        if (signature() !== shape) throw new Error('Le formulaire a changé')
+        const submitsForForm = submitButtons.filter((el) => el.form === form && !el.disabled && el.isConnected && visible(el))
+        const explicitSubmit = submitsForForm.find((el) =>
+          el instanceof HTMLInputElement ? el.type === 'submit' || el.type === 'image' : el.type === 'submit',
+        )
+        if (form) {
+          if (typeof form.requestSubmit === 'function') {
+            if (explicitSubmit) form.requestSubmit(explicitSubmit)
+            else form.requestSubmit()
+            submittedForm = true
+          } else if (explicitSubmit) {
+            explicitSubmit.click()
+            submittedForm = true
+          } else {
+            form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+            submittedForm = true
+          }
+        } else if (explicitSubmit && submitsForForm.length === 1) {
+          explicitSubmit.click()
+          submittedForm = true
+        }
+      } catch {
+        // Keep the filled credentials intact if the page refuses programmatic submission.
+      }
+    }
+    return {
+      filled: true,
+      ...(submittedForm ? { submitted: true } : {}),
+      mode,
+      ...(operation === 'generate' ? { username: username?.value.trim() || '' } : {}),
+    }
   } catch (error) {
     for (const el of written) set(el, '')
     throw error

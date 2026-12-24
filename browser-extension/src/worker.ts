@@ -1551,6 +1551,7 @@ async function fill(handle: string, allowRelated = false, authorizeOrigin = fals
     const credentials = {
       username: String(response.username),
       ...(typeof response.password === 'string' ? { password: response.password } : {}),
+      autoSubmit: true,
     }
     try {
       const results = await chrome.scripting.executeScript({

@@ -386,14 +386,45 @@ async fn create_legacy_backup_for_vault(
     Ok(backup_path)
 }
 
-async fn rename_restore_path(from: &Path, to: &Path) -> std::io::Result<()> {
+fn is_transient_windows_rename_error(error: &std::io::Error, from: &Path, to: &Path) -> bool {
+    const ERROR_ACCESS_DENIED: i32 = 5;
     const ERROR_SHARING_VIOLATION: i32 = 32;
+    match error.raw_os_error() {
+        Some(ERROR_SHARING_VIOLATION) => true,
+        // Windows NTFS can transiently return ERROR_ACCESS_DENIED while closing handles
+        // or scanning a newly moved directory. Never retry replacing a directory with a file.
+        Some(ERROR_ACCESS_DENIED) => !(from.is_file() && to.is_dir()),
+        _ => false,
+    }
+}
+
+fn rename_restore_path_sync(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut result = fs::rename(from, to);
+    if cfg!(windows) {
+        for delay_ms in [25, 50, 100, 200, 400] {
+            if !result
+                .as_ref()
+                .err()
+                .is_some_and(|e| is_transient_windows_rename_error(e, from, to))
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            result = fs::rename(from, to);
+        }
+    }
+    result
+}
+
+async fn rename_restore_path(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut result = fs::rename(from, to);
     if cfg!(windows) {
         // Windows can temporarily deny rename while another handle is open.
         for delay_ms in [25, 50, 100, 200, 400] {
-            if result.as_ref().err().and_then(std::io::Error::raw_os_error)
-                != Some(ERROR_SHARING_VIOLATION)
+            if !result
+                .as_ref()
+                .err()
+                .is_some_and(|e| is_transient_windows_rename_error(e, from, to))
             {
                 break;
             }
@@ -436,10 +467,10 @@ pub(crate) fn recover_restore(target_db: &Path, target_files: &Path) -> Result<(
         // Roll back before the database commit, including repeated recovery.
         if old.exists() || marker == "no" {
             if target_files.exists() && !staged.exists() {
-                fs::rename(target_files, &staged).map_err(|e| e.to_string())?;
+                rename_restore_path_sync(target_files, &staged).map_err(|e| e.to_string())?;
             }
             if old.exists() {
-                fs::rename(&old, target_files).map_err(|e| e.to_string())?;
+                rename_restore_path_sync(&old, target_files).map_err(|e| e.to_string())?;
             }
         }
     } else if !target_db.is_file() || !target_files.is_dir() {
@@ -449,7 +480,7 @@ pub(crate) fn recover_restore(target_db: &Path, target_files: &Path) -> Result<(
     sync_directory(&pending)?;
     // Remove the active recovery marker atomically before cleaning old data.
     let garbage = parent.join(format!(".restore-clean-{}", uuid::Uuid::new_v4()));
-    fs::rename(&pending, &garbage).map_err(|e| e.to_string())?;
+    rename_restore_path_sync(&pending, &garbage).map_err(|e| e.to_string())?;
     sync_directory(parent)?;
     if let Err(error) = fs::remove_dir_all(&garbage) { debug_log!("Nettoyage de restauration différé : {error}"); }
     Ok(())
@@ -610,7 +641,7 @@ pub(crate) async fn restore_backup_prepared<
     sync_directory(&staged_files)?;
     sync_directory(workspace.path())?;
     let pending = parent.join(".restore-pending");
-    fs::rename(workspace.path(), &pending).map_err(|e| e.to_string())?;
+    rename_restore_path(workspace.path(), &pending).await.map_err(|e| e.to_string())?;
     // The workspace is now managed by recovery, including after cancellation.
     drop(workspace.keep());
     sync_directory(parent)?;
@@ -727,6 +758,23 @@ mod tests {
         release.await.unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"database");
         assert!(!source.exists());
+    }
+
+    #[test]
+    fn transient_windows_rename_classifier_skips_file_over_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("staged.db");
+        let dir = root.path().join("blocked.db");
+        let other = root.path().join("target.db");
+        fs::write(&file, b"db").unwrap();
+        fs::create_dir(&dir).unwrap();
+        let denied = std::io::Error::from_raw_os_error(5);
+        let sharing = std::io::Error::from_raw_os_error(32);
+        let missing = std::io::Error::from_raw_os_error(2);
+        assert!(is_transient_windows_rename_error(&sharing, &file, &other));
+        assert!(is_transient_windows_rename_error(&denied, &file, &other));
+        assert!(!is_transient_windows_rename_error(&denied, &file, &dir));
+        assert!(!is_transient_windows_rename_error(&missing, &file, &other));
     }
 
     #[tokio::test]

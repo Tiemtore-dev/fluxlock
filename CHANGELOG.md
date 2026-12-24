@@ -7,6 +7,13 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.8.2] - 2026-12-24
+
+### Extension 0.7.2 et fiabilité Windows
+
+- **Validation automatique à la sélection d’un compte** : lors de la sélection explicite d’un identifiant (menu inline ou popup), le formulaire de connexion vérifié est rempli puis soumis automatiquement (`form.requestSubmit()` / bouton submit explicite) sans clic supplémentaire, en conservant les contrôles d’origine et de signature. Les formulaires de carte bancaire, d’adresse et de génération ne sont jamais soumis automatiquement.
+- **Correction restauration Windows (`os error 5`)** : nouvelles tentatives bornées sur `ERROR_ACCESS_DENIED` (5) et `ERROR_SHARING_VIOLATION` (32) lors des renommages transitoires de restauration et de récupération (`backup_manager.rs`), sans retarder le refus légitime d’un fichier sur un répertoire existant.
+
 ## [2.8.1] - 2026-12-24
 
 ### Extension 0.7.1 et Passkeys desktop
