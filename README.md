@@ -48,13 +48,14 @@ FluXlock fonctionne hors ligne sur **macOS, Windows, Linux et Android**, accompa
 
 Téléchargez l’installeur correspondant à votre système depuis la [dernière version officielle](https://github.com/Tiemtore-dev/fluxlock-releases/releases/latest).
 
-| Plateforme | Fichier à choisir |
+| Plateforme | Fichier publié par le pipeline de release |
 | --- | --- |
-| macOS Apple Silicon | `*_aarch64.dmg` |
-| macOS Intel | `*_x64.dmg` |
-| Windows 64 bits | `*_x64-setup.exe` ou `*_x64_en-US.msi` |
-| Linux 64 bits | `*_amd64.deb`, `*.x86_64.rpm` ou `*_amd64.AppImage` |
-| Android 7+ (ARM64 / ARMv7) | `*_android.apk` |
+| macOS Apple Silicon | `FluXlock_*_aarch64.dmg` |
+| macOS Intel | `FluXlock_*_x64.dmg` |
+| Windows 64 bits | `FluXlock_*_x64-setup.exe` *(archive d’auto-mise à jour : `*_x64_en-US.msi.zip`)* |
+| Linux 64 bits | `FluXlock_*_amd64.AppImage` *(archive d’auto-mise à jour : `*_amd64.AppImage.tar.gz`)* |
+| Android 7+ (`minSdk 24`) | `FluXlock_*_android.apk` |
+| CLI autonome (sans interface graphique) | `FluXlock-cli_*.zip` |
 
 > **Attention** : les paquets « FluXlock Test » produits par GitHub Actions utilisent un profil de coffre isolé. Pour accéder à votre coffre habituel, installez toujours une release officielle.
 
@@ -84,7 +85,7 @@ FluXlock gère **plusieurs coffres indépendants** sur un même appareil (un seu
 | **Sauvegardes** | Archives locales et sauvegardes distantes multi-destinations (manuelles, incrémentales ou quotidiennes complètes) avec vérification d’intégrité. |
 | **Biométrie** | Déverrouillage Touch ID, Windows Hello ou capteur Android lorsque la plateforme le permet. Le mot de passe maître reste toujours actif. |
 | **Extension navigateur 0.7.0** | Remplissage contextuel (identifiants, TOTP, cartes, profils, passkeys) pour Chromium et Firefox via canal post-quantique v2 et relais natif. |
-| **Langues & thèmes** | Interface bilingue **Français / English**, modes clair/sombre/système et quatre couleurs d’accent partagés avec l’extension. |
+| **Langues & thèmes** | Interface bilingue **Français / English**, modes clair/sombre/système et quatre variantes de couleur (`default`, `ocean`, `amethyst`, `sunset`). |
 
 ---
 
@@ -194,7 +195,7 @@ Types `<KIND>` pris en charge : `passwords`, `notes`, `totp`, `files`, `cards`, 
 
 | Commande | Description |
 | --- | --- |
-| `fluxlock backup create --output <PATH>` | Crée une archive chiffrée complète du coffre. |
+| `fluxlock backup create --output <PATH>` | Crée une archive `.svbackup` chiffrée au chemin spécifié (refuse d’écraser un fichier existant). |
 | `fluxlock backup inspect <PATH>` | Inspecte les métadonnées d’une archive (sans mot de passe). |
 | `fluxlock backup restore <PATH> [--input <FICHIER\|->] [--same-password] [--merge \| --new-vault <NAME>]` | Restaure une archive (remplacement, fusion `--merge`, ou création d’un nouveau coffre `--new-vault`). Sans `--same-password`, le JSON d’entrée doit contenir `{"archive_password": "..."}`. |
 
@@ -278,9 +279,9 @@ fluxlock item list passwords
 fluxlock item get passwords 1 --reveal
 fluxlock --json status
 
-# Générer un code TOTP et créer une sauvegarde chiffrée
+# Générer un code TOTP et créer une sauvegarde chiffrée (.svbackup)
 fluxlock totp code 3 --source password
-fluxlock backup create --output ./sauvegarde-fluxlock.flbak
+fluxlock backup create --output ./sauvegarde-fluxlock.svbackup
 
 # Démarrer l'agent SSH autonome au premier plan (10 min, 5 signatures max, SSH + Git)
 fluxlock ssh start --ids 2 --ttl 600 --max-signatures 5 --purpose both --foreground
@@ -296,9 +297,9 @@ fluxlock completion zsh > "${fpath[1]}/_fluxlock"
 
 ## Sécurité et cryptographie
 
-- **Dérivation & coffre local** : **Argon2id** dérive la clé à partir du mot de passe maître ; les nouveaux enregistrements sont protégés par **ChaCha20-Poly1305**.
-- **Fichiers chiffrés (`SENC v2`)** : dérivation d’une clé unique par fichier via **HKDF-SHA-256**, chiffrement par blocs de 64 Kio en **ChaCha20-Poly1305** à mémoire constante, double empreinte en une passe (`SHA-256` / `BLAKE3`) en temps constant. Lecture rétrocompatible du format `SENC v1`.
-- **Transferts pair-à-pair** : authentification par code temporaire via **SPAKE2**, établissement de clé enrichi par **ML-KEM-768**, transport protégé par **ChaCha20-Poly1305**.
+- **Dérivation & coffre local** : **Argon2id** (`argon2id-m65536-t3-p4` pour les flux de sauvegarde) dérive la clé à partir du mot de passe maître ; les nouveaux enregistrements sont protégés par **ChaCha20-Poly1305**.
+- **Fichiers chiffrés (`SENC v2`)** : dérivation d’une clé unique par fichier via **HKDF-SHA3-256**, chiffrement par blocs de 64 Kio en **ChaCha20-Poly1305** à mémoire constante, double empreinte en une passe (`SHA-256` / `BLAKE3`) en temps constant (`DualHashReader`). Lecture rétrocompatible du format `SENC v1`.
+- **Transferts pair-à-pair** : authentification par code temporaire via **SPAKE2**, établissement de clé hybride avec **ML-KEM-768** (`HKDF` sur le transcript complet), transport protégé par **ChaCha20-Poly1305** et *safety number* **BLAKE3**.
 - **Extension navigateur (canal v2)** : hybride post-quantique **ML-KEM-768 + X25519** avec authentification **ML-DSA-65**, sans repli classique. Voir [`browser-extension/README.md`](browser-extension/README.md).
 - **Canal CLI local** : transport **mTLS 1.3** post-quantique (`X25519MLKEM768`, ALPN `fluxlock-cli/2`) et zéroïsation mémoire (`zeroize`) des secrets.
 - **Sauvegardes** : vérification cryptographique d’intégrité avant tout remplacement du coffre de destination.
