@@ -4,7 +4,7 @@ version = "1.0.0"
 edition = "2021"
 authors = ["SecureVault Team <security@securevault.dev>"]
 description = "Military-grade cryptographic core for SecureVault Next-Gen"
-license = "MIT"
+license = "AGPL-3.0-only"
 repository = "https://github.com/securevault/crypto-core"
 
 [lib]
