@@ -595,3 +595,86 @@ test('clicking a recognized field proposes masked accounts; selection precedes n
     await assert.rejects(()=>historyPassword('https://foreign.example.test',history.historyItems[0].id))
   } finally {await call({op:'cancel'});globalThis.indexedDB=oldDb;additionalFeatures=false}
 })
+
+test('inline login dropdown probes masked hints only, rejects foreign/iframe/incognito senders, and selects via fresh auth', async () => {
+  const oldDb = globalThis.indexedDB
+  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+  const records = { local: { key, peer: 'a'.repeat(64) } }
+  globalThis.indexedDB = { open() { const request = { result: { close() {}, transaction() { const tx = { objectStore() { return { get(name) { const result = { result: records[name] }; queueMicrotask(() => result.onsuccess()); return result }, put(value, name) { records[name] = value; queueMicrotask(() => tx.oncomplete()) } } } }; return tx } } }; queueMicrotask(() => request.onsuccess()); return request } }
+  try {
+    additionalFeatures = true
+    biometricAvailable = true
+    await chrome.storage.local.remove('preferences')
+    await call({ op: 'cancel' })
+    const { rememberLoginHints } = await import('../dist/identity.js')
+    const hint = { origin, handle: '7'.repeat(64), label: 'in•••ne@example.test', has_totp: false }
+    await rememberLoginHints([hint])
+    nativeAuthenticated = false; nativeCalls = []; inserted = []
+    candidateEntries = [{ handle: '1'.repeat(64), username: 'inline@example.test', entry_ref: '9'.repeat(64) }]
+    const page = { id: extensionId, origin, frameId: 0, documentId, documentLifecycle: 'active', tab: { id: 1 } }
+    for (const bad of [{ ...page, frameId: 1 }, { ...page, origin: 'https://evil.test' }, { ...page, tab: { id: 1, incognito: true } }]) {
+      const denied = await call({ op: 'login_inline_probe' }, bad)
+      assert.equal(denied.ok, false)
+      assert.deepEqual(denied.choices, [])
+    }
+    const probe = await call({ op: 'login_inline_probe' }, page)
+    assert.equal(probe.ok, true)
+    assert.deepEqual(probe.choices, [{ handle: hint.handle, label: hint.label, has_totp: false }])
+    assert.ok(!JSON.stringify(probe).includes('password'))
+    assert.equal(nativeCalls.length, 0)
+    const selected = await call({ op: 'login_inline_select', handle: hint.handle }, page)
+    assert.equal(selected.ok, true)
+    assert.equal(selected.state, 'auth_required')
+    assert.equal(nativeCalls.find(c => c.op === 'begin_fill').entry_hint, hint.handle)
+    assert.equal(inserted.length, 0)
+    nativeAuthenticated = true
+    assert.equal((await call({ op: 'status' })).state, 'filled')
+    assert.equal(inserted[0].password, 'ONLY_SELECTED_SECRET')
+  } finally {
+    await call({ op: 'cancel' })
+    globalThis.indexedDB = oldDb
+    additionalFeatures = false
+    biometricAvailable = false
+  }
+})
+
+test('inline login dropdown closes on fill, and passkeys open only the extension popup without duplicate overlay', async () => {
+  const sent = []
+  const prevSend = chrome.tabs.sendMessage
+  chrome.tabs.sendMessage = async (tabId, message, opts) => { sent.push({ tabId, message, opts }); return { ok: true } }
+  const oldDb = globalThis.indexedDB
+  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+  const iv = crypto.getRandomValues(new Uint8Array(12)), peer = 'a'.repeat(64)
+  const wrapped = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode('fluxlock/passkey-hints/v1') }, key, new TextEncoder().encode(JSON.stringify({ expires: Date.now() + 60000, rps: ['example.test'] })))
+  const records = { local: { key, peer }, 'passkey-hints-v1': { iv, wrapped, peer } }
+  globalThis.indexedDB = { open() { const request = { result: { close() {}, transaction() { return { objectStore() { return { get(name) { const value = { result: records[name] }; queueMicrotask(() => value.onsuccess()); return value } } } } } } }; queueMicrotask(() => request.onsuccess()); return request } }
+  const prevDoc = documentId
+  documentId = 'doc-single-popup-passkey'
+  await new Promise(resolve => setTimeout(resolve, 2100))
+  try {
+    automaticPasskeys = true; nativeAuthenticated = false; nativeCalls = []; candidateEntries = [{ handle: '1'.repeat(64), username: 'Synthetic' }]
+    const page = { id: extensionId, origin, frameId: 0, documentId, documentLifecycle: 'active', tab: { id: 1 } }
+    const reqId = crypto.randomUUID()
+    const request = { op: 'page_passkey', id: reqId, mode: 'get', options: JSON.stringify({ rpId: 'example.test', challenge: 'AAAAAAAAAAAAAAAAAAAAAA' }), conditional: false }
+    const pending = call(request, page)
+    let view
+    for (let i = 0; i < 50; i++) {
+      view = await call({ op: 'status' })
+      if (view.state === 'passkey_offer') break
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    assert.equal(view.state, 'passkey_offer')
+    assert.ok(!sent.some(item => item.message?.op === 'passkey_offer_ui'))
+    assert.ok(!sent.some(item => item.message?.op === 'passkey_offer_close'))
+    assert.equal((await call({ op: 'accept_passkey_offer', biometric: false })).state, 'auth_required')
+    nativeAuthenticated = true
+    await call({ op: 'status' })
+    assert.deepEqual(await pending, { credential: { type: 'public-key', id: 'synthetic' } })
+  } finally {
+    await call({ op: 'cancel' })
+    chrome.tabs.sendMessage = prevSend
+    documentId = prevDoc
+    globalThis.indexedDB = oldDb
+    automaticPasskeys = false
+  }
+})

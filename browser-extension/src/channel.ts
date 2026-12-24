@@ -63,7 +63,7 @@ export class Channel {
       if (this.welcome.capabilities.includes('login_hints_v1')) await rememberLoginHints(info.login_hints).catch(() => {})
     }
   }
-  private exchange(frame: Uint8Array, timeout = 12000, connectOnly = false): Promise<Uint8Array> {
+  private exchange(frame: Uint8Array, timeout = 25000, connectOnly = false): Promise<Uint8Array> {
     if (this.pending || !this.port) throw new Error('Canal occupé ou fermé')
     return new Promise((resolve, reject) => {
       this.pending = { resolve, reject, timer: setTimeout(() => this.close(new Error('La demande a expiré')), timeout) }

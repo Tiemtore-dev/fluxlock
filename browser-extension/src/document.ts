@@ -210,6 +210,17 @@ export function documentAction(
     const loginPws = passwords.filter((el) => writable(el) && !has(el, 'new-password'))
     const profileControls = all.filter((el) => !!matchProfileKey(el))
 
+    const loginUserPattern = /(?:^|[\s_-])(?:user(?:name)?|e-?mail|login|account|identifiant|identifier|courriel|uid|signin)(?:$|[\s_-])/iu
+    const isLikelyLoginUser = (el: Control): el is HTMLInputElement =>
+      el instanceof HTMLInputElement &&
+      writable(el) &&
+      ['text', 'email', 'tel'].includes(el.type) &&
+      el.getAttribute('role') !== 'searchbox' &&
+      !/^(q|query|search|s)$/iu.test(el.name) &&
+      !tokens(el).some((t) => t.startsWith('cc-') || t === 'one-time-code') &&
+      (has(el, 'username') || el.type === 'email' || has(el, 'email') ||
+        loginUserPattern.test(`${el.name} ${el.id} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''}`))
+
     if (active instanceof HTMLInputElement || active instanceof HTMLSelectElement) {
       if (singleOtps.includes(active as HTMLInputElement) || splitOtps.includes(active as HTMLInputElement)) return { mode: 'inspect', detected: 'totp' }
       if (cardNums.includes(active) || cardCscs.includes(active)) return { mode: 'inspect', detected: 'card' }
@@ -217,7 +228,7 @@ export function documentAction(
       if (profileControls.includes(active) && profileControls.filter((c) => c.form === active.form).length >= 2 && !loginPws.some((p) => p.form === active.form)) {
         return { mode: 'inspect', detected: 'profile' }
       }
-      if (active instanceof HTMLInputElement && (active.type === 'password' || has(active, 'username') || active.type === 'email')) {
+      if (active instanceof HTMLInputElement && (active.type === 'password' || isLikelyLoginUser(active))) {
         return { mode: 'inspect', detected: 'login' }
       }
     }
@@ -227,7 +238,7 @@ export function documentAction(
     if (cardNums.length > 0 || (cardCscs.length === 1 && cardCscs[0].form)) return { mode: 'inspect', detected: 'card' }
     if (hasPaymentIframe()) return { mode: 'inspect', detected: 'card_iframe' }
     if (profileControls.length >= 2 && passwords.length === 0) return { mode: 'inspect', detected: 'profile' }
-    if (all.some((el) => el instanceof HTMLInputElement && writable(el) && (has(el, 'username') || el.type === 'email'))) {
+    if (all.some(isLikelyLoginUser)) {
       return { mode: 'inspect', detected: 'login' }
     }
     return { mode: 'inspect', detected: 'none' }

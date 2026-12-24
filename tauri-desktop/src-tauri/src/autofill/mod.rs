@@ -143,6 +143,7 @@ pub struct Pending {
     window: String,
     browser_name: String,
     auth_error: Option<String>,
+    biometric_fallback_error: Option<String>,
     expires: Instant,
     target: Option<Target>,
     fingerprint: String,
@@ -331,7 +332,7 @@ async fn known_login_hints(db: &Database, key: &SecureKey, user: i64, vault: &st
             if origin.len() > 512 { continue; }
             let item = serde_json::json!({"origin":origin,"handle":handle,"label":label,"has_totp":row.totp_secret.as_deref().is_some_and(|s| !s.is_empty())});
             size += item.to_string().len();
-            if size > 12000 || hints.len() >= 128 { return Ok(hints); }
+            if size > 28000 || hints.len() >= 512 { return Ok(hints); }
             hints.push(item);
         }
     }
@@ -749,10 +750,14 @@ async fn page_passkey_available(state: &AppState, ceremony: &crate::passkey_serv
     let Some(owner) = db.get_vault_owner().await.map_err(|_| "Coffre indisponible")? else { return Ok(false); };
     let existing = crate::passkey_service::compatible_passkey(db, owner.id, ceremony).await?;
     if ceremony.mode == "get" || existing { return Ok(existing); }
-    // Existing password origins are encrypted. Only inspect them with a live
-    // session; a locked vault cannot prove that an unindexed site is known.
-    let Ok(key) = crate::get_or_fetch_vault_key(state, owner.id).await else { return Ok(false); };
-    Ok(!candidates(db, &key, owner.id, &ceremony.origin).await?.is_empty())
+    // Existing password origins are encrypted. When a session is unlocked we verify
+    // directly; when locked (the normal state after every one-shot autofill), allow
+    // the paired browser to proceed with the explicit consent + fresh auth prompt
+    // since the extension already matched its encrypted login_hints cache.
+    match crate::get_or_fetch_vault_key(state, owner.id).await {
+        Ok(key) => Ok(!candidates(db, &key, owner.id, &ceremony.origin).await?.is_empty()),
+        Err(_) => Ok(true),
+    }
 }
 
 async fn process<R: tauri::Runtime>(
@@ -850,6 +855,7 @@ async fn process<R: tauri::Runtime>(
                 window: window.clone(),
                 browser_name: "Navigateur".into(),
                 auth_error: None,
+                biometric_fallback_error: None,
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
@@ -900,6 +906,7 @@ async fn process<R: tauri::Runtime>(
                 window: window.clone(),
                 browser_name: "Navigateur".into(),
                 auth_error: None,
+                biometric_fallback_error: None,
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
@@ -950,6 +957,7 @@ async fn process<R: tauri::Runtime>(
                 window: window.clone(),
                 browser_name: "Navigateur".into(),
                 auth_error: None,
+                biometric_fallback_error: None,
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
@@ -1000,6 +1008,7 @@ async fn process<R: tauri::Runtime>(
                 window: window.clone(),
                 browser_name: "Navigateur".into(),
                 auth_error: None,
+                biometric_fallback_error: None,
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
@@ -1064,6 +1073,7 @@ async fn process<R: tauri::Runtime>(
                 window: window.clone(),
                 browser_name: "Navigateur".into(),
                 auth_error: None,
+                biometric_fallback_error: None,
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
@@ -1226,6 +1236,7 @@ async fn process<R: tauri::Runtime>(
                 window: window.clone(),
                 browser_name: "Navigateur".into(),
                 auth_error: None,
+                biometric_fallback_error: None,
                 expires: Instant::now() + Duration::from_secs(60),
                 target: Some(target),
                 fingerprint: String::new(),
@@ -1406,7 +1417,11 @@ async fn process<R: tauri::Runtime>(
             }
             seal(
                 channel,
-                serde_json::json!({"state":if p.authenticated && p.save_payload.is_some(){"save_review"}else if p.authenticated{"ready"}else{"auth_required"},"request_id":p.id}),
+                serde_json::json!({
+                    "state": if p.authenticated && p.save_payload.is_some() { "save_review" } else if p.authenticated { "ready" } else { "auth_required" },
+                    "request_id": p.id,
+                    "biometric_fallback_error": if !p.authenticated { p.biometric_fallback_error.as_deref() } else { None }
+                }),
                 false,
             )
         }
@@ -2270,9 +2285,12 @@ fn begin_authentication<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &st
             drop(pending);
             drop(_life);
             if fallback {
-                if show_prompt(&app, &label, &id).is_err() {
-                    let mut pending = state.autofill.pending.lock().await;
-                    if let Some(p) = pending.as_mut().filter(|p| p.id == id && p.window == label) {
+                let opened = show_prompt(&app, &label, &id).is_ok();
+                let mut pending = state.autofill.pending.lock().await;
+                if let Some(p) = pending.as_mut().filter(|p| p.id == id && p.window == label) {
+                    if opened {
+                        p.biometric_fallback_error = Some(error);
+                    } else {
                         p.auth_error = Some(error);
                     }
                 }

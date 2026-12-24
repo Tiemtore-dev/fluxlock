@@ -107,7 +107,7 @@ const loginHintName = 'login-hints-v1'
 const loginHintAad = new TextEncoder().encode('fluxlock/login-hints/v1')
 export type LoginHint = { origin: string; handle: string; label: string; has_totp: boolean }
 function validLoginHints(value: unknown): value is LoginHint[] {
-  return Array.isArray(value) && value.length <= 128 && value.every(hint => hint && typeof hint.origin === 'string'
+  return Array.isArray(value) && value.length <= 512 && value.every(hint => hint && typeof hint.origin === 'string'
     && hint.origin.length <= 512 && typeof hint.label === 'string' && hint.label.length <= 128
     && /^[0-9a-f]{64}$/u.test(hint.handle) && typeof hint.has_totp === 'boolean')
 }

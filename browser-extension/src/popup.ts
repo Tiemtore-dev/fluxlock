@@ -21,6 +21,7 @@ type View = {
   origin?: string
   fingerprint?: string
   biometricRequest?: boolean
+  biometricFallbackError?: string
   inExtensionSave?: boolean
   saveReview?: { username: string; candidates: SaveCandidateEntry[] }
   totpContinuity?: { username: string; remainingSeconds: number }
@@ -113,7 +114,9 @@ function render(view: View, focusAccounts = false) {
   const smart = contextLabels[detected]
 
   const content =
-    state === 'auth_required' && view.biometricRequest
+    state === 'auth_required' && view.biometricFallbackError
+      ? { title: 'Utilisez la fenêtre FluXlock', description: view.biometricFallbackError, icon: 'lock' }
+      : state === 'auth_required' && view.biometricRequest
       ? { title: 'Posez votre doigt sur le capteur', description: 'Validez cette demande pour poursuivre.', icon: 'fingerprint' }
       : state === 'idle' && settings.biometric
         ? {

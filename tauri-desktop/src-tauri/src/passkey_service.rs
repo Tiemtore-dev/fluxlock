@@ -125,9 +125,11 @@ impl Ceremony {
             url.domain().ok_or_else(invalid)?.to_owned()
         } else { rp_id };
         webauthn::validate_passkey_context(&rp_id, origin, &challenge).map_err(|_| invalid())?;
-        if page && extensions.keys().any(|key| key != "credProps") {
-            return Err(error("NotSupportedError", "Extension WebAuthn non prise en charge"));
+        if page && extensions.contains_key("remoteDesktopClientOverride") {
+            return Err(invalid());
         }
+        // Per WebAuthn Level 3 §9.4, unknown or unsupported optional extensions are
+        // ignored. Mandatory unsupported requirements are explicitly rejected below.
         if extensions.contains_key("appid")
             || extensions.contains_key("appidExclude")
             || extensions
@@ -780,6 +782,15 @@ mod tests {
         request.as_object_mut().unwrap().remove("rpId");
         assert_eq!(Ceremony::parse_page("get", &request.to_string(), origin).unwrap().rp_id, "xn--bcher-kva.de");
         request["extensions"] = serde_json::json!({"remoteDesktopClientOverride":{"origin":origin,"sameOriginWithAncestors":true}});
+        assert!(Ceremony::parse_page("get", &request.to_string(), origin).is_err());
+        // Optional extensions (e.g. prf, uvm, largeBlob preferred) must be ignored cleanly per WebAuthn-3 §9.4.
+        request["extensions"] = serde_json::json!({"prf":{}, "uvm":true, "largeBlob":{"support":"preferred"}, "credProps":true});
+        let parsed = Ceremony::parse_page("get", &request.to_string(), origin).unwrap();
+        assert!(parsed.cred_props);
+        // Required unsupported extensions must still be rejected.
+        request["extensions"] = serde_json::json!({"largeBlob":{"support":"required"}});
+        assert!(Ceremony::parse_page("get", &request.to_string(), origin).is_err());
+        request["extensions"] = serde_json::json!({"enforceCredentialProtectionPolicy":true});
         assert!(Ceremony::parse_page("get", &request.to_string(), origin).is_err());
     }
 

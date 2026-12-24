@@ -9,7 +9,11 @@ if (top === self && isSecureContext && location.protocol === 'https:' && navigat
   const encode = (value: ArrayBuffer | ArrayBufferView) => {
     const bytes = value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
     if (bytes.length > 16384) throw new Error('WebAuthn options too large')
-    return btoa(String.fromCharCode(...bytes)).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '')
+    let binary = ''
+    for (let i = 0; i < bytes.length; i += 8192) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
+    }
+    return btoa(binary).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '')
   }
   const decode = (value: string) => Uint8Array.from(atob(value.replace(/-/gu, '+').replace(/_/gu, '/') + '='.repeat((4 - value.length % 4) % 4)), c => c.charCodeAt(0)).buffer
   const own = (prototype: object, values: Record<string, unknown>) => Object.defineProperties(Object.create(prototype), Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { value, enumerable: true }])))
@@ -26,7 +30,7 @@ if (top === self && isSecureContext && location.protocol === 'https:' && navigat
       })
     return own(PublicKeyCredential.prototype, {
       id: json.id, rawId: decode(json.rawId), type: 'public-key', response,
-      authenticatorAttachment: json.authenticatorAttachment || 'platform', getClientExtensionResults: () => json.clientExtensionResults || {}, toJSON: () => json,
+      authenticatorAttachment: json.authenticatorAttachment || 'platform', getClientExtensionResults: () => structuredClone(json.clientExtensionResults || {}), toJSON: () => structuredClone(json),
     })
   }
   function request(mode: 'get' | 'create', publicKey: unknown, conditional: boolean, signal: AbortSignal | undefined, native: (signal?: AbortSignal) => Promise<Credential | null>): Promise<Credential | null> {
@@ -76,7 +80,7 @@ if (top === self && isSecureContext && location.protocol === 'https:' && navigat
       const deadline = setTimeout(() => {
         if (conditional && !accepted) { fallback(); return }
         finish(() => reject(new DOMException('Demande expirée', 'NotAllowedError')))
-      }, Number.isFinite(requested) && requested > 0 ? Math.min(requested, 60000) : 60000)
+      }, Number.isFinite(requested) && requested > 0 ? Math.min(requested, 90000) : 90000)
       window.addEventListener('message', receive)
       signal?.addEventListener('abort', abort, { once: true })
       if (signal?.aborted) { abort(); return }

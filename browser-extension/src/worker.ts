@@ -58,6 +58,7 @@ let otpBadgeTab: number | undefined
 let cardCopySession: CardCopyMeta | undefined
 let fingerprint = ''
 let biometricRequest = false
+let biometricFallbackError = ''
 let deadline: ReturnType<typeof setTimeout> | undefined
 let queue: Promise<unknown> = Promise.resolve()
 
@@ -157,8 +158,8 @@ function startBackgroundAuthPoll() {
   }, 500)
 }
 
-function tryReopenExtensionUi() {
-  if (biometricRequest) return
+function tryReopenExtensionUi(forceForSelection = false) {
+  if (biometricRequest && !forceForSelection) return
   try {
     void chrome.action?.openPopup?.().catch?.(() => {})
   } catch {
@@ -173,6 +174,9 @@ function passkeyOrigin(value: string) {
 }
 
 function purge() {
+  if (target && flowMode === 'login') {
+    void chrome.tabs?.sendMessage?.(target.tab_id, { op: 'login_inline_close' }, { documentId: target.document_id })?.catch?.(() => {})
+  }
   if (loginOffer) void chrome.action?.setBadgeText?.({tabId:loginOffer.target.tab_id,text:''}).catch(() => {})
   loginOffer = undefined
   preselectedLogin = undefined
@@ -204,6 +208,7 @@ function purge() {
   saveReviewUsername = ''
   saveCandidates = []
   biometricRequest = false
+  biometricFallbackError = ''
 }
 
 function expire(milliseconds: number) {
@@ -419,6 +424,7 @@ function snapshot(extraOrigin?: string, tabId?: number) {
     entries: state === 'login_offer' && loginOffer ? loginOffer.choices.slice(loginOffer.offset, loginOffer.offset + 10).map(choice => ({handle:choice.handle,username:choice.label,has_totp:choice.has_totp})) : entries,
     total: state === 'login_offer' ? loginOffer?.choices.length ?? 0 : total,
     biometricRequest,
+    ...(biometricFallbackError ? { biometricFallbackError } : {}),
     inExtensionSave,
     saveReview: state === 'save_review' && inExtensionSave ? { username: saveReviewUsername, candidates: saveCandidates } : undefined,
     totpContinuity: activeTotpContinuity(effectiveOrigin, effectiveTab),
@@ -990,6 +996,7 @@ async function offerPagePasskey(message: Record<string, unknown>, sender: PagePa
       void chrome.action.openPopup({windowId:tab.windowId}).catch(() => {})
     }
   } catch {
+    recentPageRequests.delete(document)
     purge()
     state = 'idle'
   }
@@ -1040,10 +1047,10 @@ async function startPasskey() {
   return snapshot()
 }
 
-async function verifyPasskeyTarget() {
+async function verifyPasskeyTarget(requireActive = true) {
   if (!target || pagePasskey?.canceled) throw new Error('Demande absente')
   const tab = await chrome.tabs.get(target.tab_id)
-  if (!tab.active || passkeyOrigin(tab.url || '') !== target.origin) throw new Error('Le site a changé')
+  if ((requireActive && !tab.active) || passkeyOrigin(tab.url || '') !== target.origin) throw new Error('Le site a changé')
   const results = await chrome.scripting.executeScript({
     target: { tabId: target.tab_id, documentIds: [target.document_id] },
     world: 'ISOLATED',
@@ -1073,19 +1080,20 @@ async function beginPasskey(request: ProxyRequest, page = false, allowBiometric 
 async function completePasskey() {
   if (!channel || !requestId || !target) throw new Error('Session Passkey expirée')
   state = 'consuming'
-  await verifyPasskeyTarget()
+  // Validate the destination document BEFORE consuming or committing anything.
+  await verifyPasskeyTarget(false)
   const response = await channel.request({ op: 'complete_passkey', request_id: requestId, target })
   if (response.state !== 'passkey_once' || response.request_id !== requestId || response.mode !== 'create' || !response.credential) {
     throw new Error('Réponse WebAuthn invalide')
   }
-  await verifyPasskeyTarget()
+  await verifyPasskeyTarget(false)
   const ack = await channel.request({ op: 'commit_passkey', request_id: requestId, target })
   if (ack.state !== 'passkey_committed') throw new Error('Enregistrement local non confirmé. Vérifiez le compte du site.')
   if (typeof ack.rp_id === 'string') {
     const hints = await passkeyHints().catch(() => undefined)
     if (hints) await rememberPasskeyHints([...new Set([...hints.rps, ack.rp_id])]).catch(() => {})
   }
-  await verifyPasskeyTarget()
+  await verifyPasskeyTarget(false)
   await deliverPasskey(response.credential, 'create')
   const originDone = target.origin
   purge()
@@ -1129,6 +1137,11 @@ async function status() {
   const response = await channel.request({ op: 'status', request_id: requestId ?? null })
   if (response.state === 'auth_failed') {
     throw new Error(typeof response.error === 'string' ? response.error : 'Authentification biométrique interrompue. Réessayez ou utilisez le mot de passe maître.')
+  }
+  if (response.state === 'auth_required' && typeof response.biometric_fallback_error === 'string' && response.biometric_fallback_error) {
+    biometricFallbackError = response.biometric_fallback_error
+    biometricRequest = false
+    tryReopenExtensionUi(true)
   }
   if (state === 'pairing' && response.state === 'paired') {
     await channel.rememberPeer()
@@ -1177,7 +1190,9 @@ async function status() {
     state = 'ready'
     expire(30000)
     const listed = await list(0, true)
-    tryReopenExtensionUi()
+    // If multiple accounts/passkeys require manual choice after Touch ID closed
+    // the popup, reopen the extension UI even during a biometric flow.
+    tryReopenExtensionUi(listed.state === 'ready' && listed.total > 1)
     return listed
   }
   return snapshot()
@@ -1334,12 +1349,12 @@ async function fill(handle: string, allowRelated = false, authorizeOrigin = fals
 
   if (flowMode === 'passkey') {
     try {
-      await verifyPasskeyTarget()
+      await verifyPasskeyTarget(false)
       const response = await channel.request({ op: 'select_passkey', request_id: requestId, handle, target: destination })
       if (response.state !== 'passkey_once' || response.request_id !== requestId || response.mode !== 'get' || !response.credential) {
         throw new Error('Réponse WebAuthn invalide')
       }
-      await verifyPasskeyTarget()
+      await verifyPasskeyTarget(false)
       await deliverPasskey(response.credential, 'get')
       state = 'passkey_authenticated'
     } finally {
@@ -1547,6 +1562,7 @@ async function fill(handle: string, allowRelated = false, authorizeOrigin = fals
       if (results?.[0]?.documentId !== destination.document_id || !results[0].result?.filled) {
         throw new Error('Le document n’a pas été rempli')
       }
+      void chrome.tabs?.sendMessage?.(destination.tab_id, { op: 'login_inline_close' }, { documentId: destination.document_id })?.catch?.(() => {})
     } finally {
       credentials.username = ''
       credentials.password = undefined
@@ -1708,8 +1724,84 @@ function trustedExtensionUiUrl(url?: string) {
   return url === base || url.startsWith(`${base}?`)
 }
 
+async function inlineLoginHints(sender: PagePasskeySender) {
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.documentId
+      || sender.tab?.incognito || (sender.documentLifecycle && sender.documentLifecycle !== 'active')) {
+    return { ok: false, choices: [] }
+  }
+  const actual = await getTarget(false, sender.tab?.id)
+  if (actual.tab_id !== sender.tab?.id || actual.document_id !== sender.documentId || actual.origin !== sender.origin) {
+    return { ok: false, choices: [] }
+  }
+  if (!await automaticAllowed(actual.origin)) return { ok: true, origin: actual.origin, choices: [] }
+  const choices = (await loginHints())
+    .filter(hint => hint.origin === actual.origin && canonicalOrigin(hint.origin) === actual.origin)
+    .slice(0, 10)
+    .map(({ handle, label, has_totp }) => ({ handle, label, has_totp }))
+  return { ok: true, origin: actual.origin, choices }
+}
+
+async function selectInlineLogin(sender: PagePasskeySender, handle: unknown, allowBiometric = true) {
+  if (typeof handle !== 'string' || !/^[0-9a-f]{64}$/u.test(handle)) throw new Error('Compte invalide')
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.documentId
+      || sender.tab?.incognito || (sender.documentLifecycle && sender.documentLifecycle !== 'active')) {
+    throw new Error('Source refusée')
+  }
+  const actual = await getTarget(false, sender.tab?.id)
+  if (actual.tab_id !== sender.tab?.id || actual.document_id !== sender.documentId || actual.origin !== sender.origin) {
+    throw new Error('Le document a changé')
+  }
+  const all = (await loginHints()).filter(hint => hint.origin === actual.origin && canonicalOrigin(hint.origin) === actual.origin)
+  const choice = all.find(item => item.handle === handle)
+  if (!choice) throw new Error('Compte indisponible')
+  const prepared = await chrome.scripting.executeScript({
+    target: { tabId: actual.tab_id, documentIds: [actual.document_id] },
+    world: 'ISOLATED',
+    func: documentAction,
+    args: [actual.origin, 'login'],
+  })
+  const result = prepared?.[0]
+  if (result?.documentId !== actual.document_id || !['username', 'password'].includes(result.result?.mode) || !/^[0-9a-f]{64}$/u.test(result.result?.formToken || '')) {
+    throw new Error('Formulaire incompatible — ouvrez l’extension FluXlock pour associer les champs')
+  }
+  if (all.filter(item => item.label === choice.label).length > 1) {
+    return start(allowBiometric)
+  }
+  return start(allowBiometric, { target: actual, token: result.result.formToken, choice })
+}
+
 chrome.runtime.onMessage.addListener((message: unknown, sender: { id?: string; url?: string; tab?: unknown }, respond: (value: unknown) => void) => {
   const op = message && typeof message === 'object' && !Array.isArray(message) ? (message as Record<string, unknown>).op : undefined
+  if (sender.tab && op === 'login_inline_probe') {
+    enqueue(async () => { try { respond(await inlineLoginHints(sender as PagePasskeySender)) } catch { respond({ ok: false, choices: [] }) } })
+    return true
+  }
+  if (sender.tab && op === 'login_inline_select') {
+    const m = message as Record<string, unknown>
+    enqueue(async () => {
+      try {
+        const view = await selectInlineLogin(sender as PagePasskeySender, m.handle, m.biometric !== false)
+        respond({ ok: true, state: view.state, biometricRequest: view.biometricRequest })
+      } catch (e) {
+        respond({ ok: false, error: e instanceof Error ? e.message : 'Demande refusée' })
+      }
+    })
+    return true
+  }
+  if (sender.tab && op === 'login_inline_open_popup') {
+    const src = sender as PagePasskeySender
+    enqueue(async () => {
+      try {
+        if (src.id !== chrome.runtime.id || src.frameId !== 0 || !src.documentId || src.tab?.incognito) { respond({ ok: false }); return }
+        if (typeof chrome.action?.openPopup === 'function' && typeof src.tab?.id === 'number') {
+          const tab = await chrome.tabs.get(src.tab.id)
+          await chrome.action.openPopup({ windowId: tab.windowId }).catch(() => {})
+        }
+        respond({ ok: true })
+      } catch { respond({ ok: false }) }
+    })
+    return true
+  }
   if (sender.tab && op === 'login_focused') {
     enqueue(async () => { try { await showLoginOffer(sender as PagePasskeySender); respond({ok:true}) } catch { respond({ok:false}) } })
     return true

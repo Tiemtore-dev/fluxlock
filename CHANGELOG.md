@@ -7,6 +7,22 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.8.1] - 2026-12-24
+
+### Extension 0.7.1 et Passkeys desktop
+
+- **Menu inline unique pour les identifiants** : affichage des comptes masqués directement sous les champs `username`/`password` (Shadow DOM fermé, monde `ISOLATED`, déclenché au clic, au focus clavier, au clic sur `<label>` et à l’auto-focus), sans ouverture automatique redondante du popup d’extension. Le bouton « Ouvrir FluXlock… » ouvre l’extension à la demande.
+- **Popup unique pour les Passkeys** : suppression de l’overlay doublon en haut à droite afin de conserver uniquement l’ouverture automatique de l’extension.
+- **Correction des cérémonies Passkey et WebAuthn** :
+  - Respect de WebAuthn Level 3 §9.4 : les extensions optionnelles inconnues/non prises en charge (`prf`, `uvm`, `largeBlob` non requis, etc.) sont ignorées au lieu de faire échouer la cérémonie ; les extensions obligatoires non prises en charge restent refusées.
+  - Autorisation de la détection de création de passkey (`create`) lorsque le coffre est verrouillé entre deux opérations ponctuelles.
+  - Réouverture du popup après Touch ID si plusieurs comptes ou passkeys exigent un choix manuel, tolérance à la perte brève de focus de l’onglet pendant la boîte biométrique OS, et purge immédiate du cooldown après erreur pour permettre une nouvelle tentative.
+  - Encodage base64url par blocs et `structuredClone` dans `passkey-main.ts`, délai de transport relevé à 25 s et délai d’attente Passkey à 90 s.
+- **Cache d’indices de connexion (`login_hints`) élargi** : limite portée de 128 entrées / 12 Ko à 512 entrées / 28 Ko.
+- **Visibilité des erreurs biométriques** : transmission de `biometric_fallback_error` lorsque la biométrie bascule vers la fenêtre mot de passe maître.
+- **Détection élargie des formulaires de connexion** dans `document.ts` (champs texte usuels `user`/`login`/`identifier`/`courriel`, recherche exclue).
+- **Aide navigateurs Chromium / Brave** : indication dans les options de l’extension pour désactiver le gestionnaire intégré lorsqu’il recouvre le menu inline.
+
 ## [2.8.0] - 2026-12-23
 
 ### Interface et extension 0.7.0

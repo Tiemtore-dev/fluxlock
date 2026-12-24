@@ -374,6 +374,7 @@ async fn fixture() -> Fixture {
         window: "autofill-auth-test".into(),
         browser_name: "Chromium".into(),
         auth_error: None,
+        biometric_fallback_error: None,
         expires: Instant::now() + Duration::from_secs(30),
         target: Some(target.clone()),
         fingerprint: String::new(),
